@@ -18,10 +18,10 @@ Besides the server stats, the panel can be a USB macro pad, a Stream Deck surfac
    ```
 
 ## 2. NAS (Unraid)
-- **Glances**: Apps → search "Glances" → install with **Network Type: Host**. Check `http://NAS_IP:61208/api/4/quicklook` returns JSON.
-  - Find your CPU temp label with `http://NAS_IP:61208/api/4/sensors` and set `NAS_CPU_TEMP_LABEL` to it.
+- **Glances**: Apps → search "Glances" → install with **Network Type: Host**. Check `http://NAS_IP:61208/api/5/quicklook` returns JSON.
+  - Find your CPU temp label with `http://NAS_IP:61208/api/5/sensors` and set `NAS_CPU_TEMP_LABEL` to it.
   - The Docker page needs `/var/run/docker.sock` mounted in the Glances container (the Unraid template does this).
-  - GPU stats (NVIDIA): run Glances from `nicolargo/glances:ubuntu-latest-full` (the Alpine image can't load NVIDIA's glibc libraries) with `--runtime=nvidia`, `NVIDIA_VISIBLE_DEVICES=all` and `NVIDIA_DRIVER_CAPABILITIES=all`, plus the Nvidia Driver plugin on Unraid. Check `http://NAS_IP:61208/api/4/gpu` isn't `[]`.
+  - GPU stats (NVIDIA): run Glances from `nicolargo/glances:ubuntu-latest-full` (the Alpine image can't load NVIDIA's glibc libraries) with `--runtime=nvidia`, `NVIDIA_VISIBLE_DEVICES=all` and `NVIDIA_DRIVER_CAPABILITIES=all`, plus the Nvidia Driver plugin on Unraid. Check `http://NAS_IP:61208/api/5/gpu` isn't `[]`.
 - **Storage page (Unraid API, built into 7.2+, otherwise install the Unraid Connect plugin)**: Settings → Management Access → API Keys → create a key with read access to the array, then paste it into `UNRAID_API_KEY`. Disk temps come from Unraid's cache, so spun-down disks stay asleep.
 
 ## 3D printer (optional): Bambu Lab P1 series

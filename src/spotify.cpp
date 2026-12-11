@@ -507,7 +507,9 @@ void spotifyBegin() {
   if (!*SPOTIFY_REFRESH) return;
   cmds = xQueueCreate(4, sizeof(Cmd));
   artLock = xSemaphoreCreateMutex();
-  tlsNet.setInsecure();
+  // Verify Spotify's certificates against the root CA bundle built into the framework: this connection carries the
+  // client secret (token refresh) and the access token.
+  tlsNet.useBuiltinCACertBundle();
 }
 
 void spotifyWant(bool on) {

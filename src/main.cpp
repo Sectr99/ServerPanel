@@ -98,7 +98,7 @@ static void fetchPC(Data& d) {
 }
 
 static void fetchGlances(Data& d) {
-  const String base = String("http://" NAS_HOST ":") + GLANCES_PORT + "/api/4/";
+  const String base = String("http://" NAS_HOST ":") + GLANCES_PORT + "/api/5/";
   JsonDocument doc(&psram);
   if (!getJson(base + "quicklook", doc, nullptr, nullptr, &glancesConn)) return;
   d.nasCpu = num(doc["cpu"]);
@@ -111,7 +111,7 @@ static void fetchGlances(Data& d) {
     JsonVariantConst n = doc[NAS_IFACE][0];
     static double lastRx = -1, lastTx = -1;
     static uint32_t lastMs = 0;
-    double rx = n["bytes_recv_gauge"] | -1.0, tx = n["bytes_sent_gauge"] | -1.0;
+    double rx = n["bytes_recv_cumul"] | -1.0, tx = n["bytes_sent_cumul"] | -1.0;
     uint32_t now = millis();
     if (rx >= lastRx && tx >= lastTx && lastRx >= 0 && now - lastMs >= 500) {  // skips the first poll and counter resets
       float dt = (now - lastMs) / 1000.0f;
@@ -124,11 +124,12 @@ static void fetchGlances(Data& d) {
   // Between fetches the last values carry over (the fetch task starts each round from shared).
   static uint8_t rounds = 0;
   if (rounds++ % 3) { d.nasOk = millis(); return; }
+  // API 5 wraps the sensors, GPU and container lists in {"data": [...]}.
   static JsonDocument sensorFilter;  // a full sensors list is several KB; three fields of each entry are used
-  if (sensorFilter.isNull()) for (const char* k : {"type", "label", "value"}) sensorFilter[0][k] = true;
+  if (sensorFilter.isNull()) for (const char* k : {"type", "label", "value"}) sensorFilter["data"][0][k] = true;
   if (getJson(base + "sensors", doc, nullptr, nullptr, &glancesConn, &sensorFilter)) {
     float fallback = NAN, t = NAN;
-    for (JsonVariantConst s : doc.as<JsonArrayConst>()) {
+    for (JsonVariantConst s : doc["data"].as<JsonArrayConst>()) {
       if (s["type"] != "temperature_core") continue;
       if (s["label"] == NAS_CPU_TEMP_LABEL) t = num(s["value"]);
       if (isnan(fallback)) fallback = num(s["value"]);
@@ -137,27 +138,39 @@ static void fetchGlances(Data& d) {
   }
   // GPU (RTX 3080): Glances only sees it when its container runs with --runtime=nvidia; otherwise "[]".
   d.nasGpu = d.nasGpuT = NAN;
-  if (getJson(base + "gpu", doc, nullptr, nullptr, &glancesConn) && doc[0]) {
-    d.nasGpu = num(doc[0]["proc"]);
-    d.nasGpuT = num(doc[0]["temperature"]);
+  if (getJson(base + "gpu", doc, nullptr, nullptr, &glancesConn) && doc["data"][0]) {
+    d.nasGpu = num(doc["data"][0]["proc"]);
+    d.nasGpuT = num(doc["data"][0]["temperature"]);
   }
   d.nasOk = millis();
 }
 
 static void fetchDocker(Data& d) {
   JsonDocument filter, doc(&psram);
-  for (const char* k : {"name", "status", "uptime", "cpu_percent", "cpu_limit", "memory_usage", "memory_inactive_file"})
-    filter[0][k] = true;
-  if (!getJson(String("http://" NAS_HOST ":") + GLANCES_PORT + "/api/4/containers", doc, nullptr, nullptr, &glancesConn,
+  for (const char* k : {"name", "status", "started_at", "cpu_percent", "cpu_limit", "memory_usage", "memory_inactive_file"})
+    filter["data"][0][k] = true;
+  if (!getJson(String("http://" NAS_HOST ":") + GLANCES_PORT + "/api/5/containers", doc, nullptr, nullptr, &glancesConn,
                &filter, 3000))  // docker stats can be slow
     return;
   d.nCtr = 0;
-  for (JsonVariantConst c : doc.as<JsonArrayConst>()) {
+  const time_t now = time(nullptr);
+  for (JsonVariantConst c : doc["data"].as<JsonArrayConst>()) {
     if (d.nCtr >= MAX_CTR) break;
     Container& x = d.ctr[d.nCtr++];
     strlcpy(x.name, c["name"] | "?", sizeof x.name);
     strlcpy(x.status, c["status"] | "?", sizeof x.status);
-    strlcpy(x.uptime, c["uptime"] | "", sizeof x.uptime);
+    // Uptime like Glances 4 gave it ("45 mins", "a week"); API 5 gives the start time. Blank until NTP has the clock.
+    const long up = now > 1700000000 ? long(now - (c["started_at"] | now)) : -1;
+    const struct { long s; const char *one, *many; } units[] = {
+        {604800, "a week", "weeks"}, {86400, "a day", "days"}, {3600, "an hour", "hours"}, {60, "a min", "mins"}};
+    *x.uptime = 0;
+    for (const auto& u : units)
+      if (up >= u.s) {
+        if (up < 2 * u.s) strlcpy(x.uptime, u.one, sizeof x.uptime);
+        else snprintf(x.uptime, sizeof x.uptime, "%ld %s", up / u.s, u.many);
+        break;
+      }
+    if (up >= 0 && up < 60) strlcpy(x.uptime, "just now", sizeof x.uptime);
     // Glances reports CPU like `docker stats`: 100% = one thread, so up to 1200% on the 12-thread 5600X.
     // Divide by the threads the container may use (cpu_limit) to get a share of the whole CPU, like the NAS gauge.
     x.cpu = (c["cpu_percent"] | 0.0f) / std::max(1.0f, c["cpu_limit"] | 1.0f);
@@ -479,6 +492,7 @@ static bool sdWebAuth() {
   sdWeb.requestAuthentication(DIGEST_AUTH, "ServerPanel");
   return false;
 }
+static bool sdPathOk(const String& p) { return p.startsWith("/") && p.indexOf("..") < 0; }  // stays on the card
 static bool sdWebCard() {  // answers 503 when no card mounted at boot
   if (SD_MMC.cardType() != CARD_NONE) return true;
   sdWeb.send(503, "text/plain", "no SD card (insert one and reboot)\n");
@@ -490,8 +504,9 @@ static void sdWebBegin() {
   static String target, error;
   sdWeb.on("/sd", HTTP_GET, [] {  // list a folder: name<TAB>size per line
     if (!sdWebAuth() || !sdWebCard()) return;
-    File dir = SD_MMC.open(sdWeb.hasArg("path") ? sdWeb.arg("path") : "/");
-    if (!dir || !dir.isDirectory()) { sdWeb.send(404, "text/plain", "no such folder\n"); return; }
+    const String path = sdWeb.hasArg("path") ? sdWeb.arg("path") : "/";
+    File dir;
+    if (!sdPathOk(path) || !(dir = SD_MMC.open(path)) || !dir.isDirectory()) { sdWeb.send(404, "text/plain", "no such folder\n"); return; }
     String out;
     for (File f = dir.openNextFile(); f; f = dir.openNextFile())
       out += String(f.name()) + (f.isDirectory() ? "/" : "") + "\t" + f.size() + "\n";
@@ -507,9 +522,15 @@ static void sdWebBegin() {
       error = "";
       len = 0;
       target = u.filename;
-      if (!sdWeb.authenticate("panel", OTA_PASSWORD)) error = "unauthorized";  // the body arrives before the handler checks
-      else if (SD_MMC.cardType() == CARD_NONE) error = "no SD card";  // nothing is buffered; sdWebCard answers
-      else if (!target.startsWith("/") || target.indexOf("..") >= 0) error = "bad path " + target;
+      if (!sdWeb.authenticate("panel", OTA_PASSWORD)) {  // the body arrives before the handler checks
+        // Hang up rather than read the rest: the server runs in loop(), so a stranger streaming a body would hold the
+        // screen and touch for as long as they kept sending.
+        error = "unauthorized";
+        sdWeb.client().stop();
+        return;
+      }
+      if (SD_MMC.cardType() == CARD_NONE) error = "no SD card";  // nothing is buffered; sdWebCard answers
+      else if (!sdPathOk(target)) error = "bad path " + target;
       else if (!buf) error = "no PSRAM for the buffer";
       else {
         // Other streams off for the upload: their traffic queues in internal RAM too (loop() keeps them off for a
@@ -545,7 +566,7 @@ static void sdWebBegin() {
   sdWeb.on("/sd", HTTP_DELETE, [] {
     if (!sdWebAuth() || !sdWebCard()) return;
     const String path = sdWeb.arg("path");
-    const bool ok = path.startsWith("/") && path.indexOf("..") < 0 && SD_MMC.remove(path);
+    const bool ok = sdPathOk(path) && SD_MMC.remove(path);
     sdWeb.send(ok ? 200 : 404, "text/plain", ok ? "removed\n" : "can't remove\n");
   });
   sdWeb.on("/reboot", HTTP_POST, [] {
