@@ -9,7 +9,7 @@ import urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 STARTED = time.time()
 STEP = 5          # s between router traffic readings (lined up with the clock)
 RATE_WINDOW = 15  # s: speeds are taken over at least this (the meter moves in whole MB above 10 GB)
@@ -387,7 +387,8 @@ def handler(hub, token):
                 w = dict(p.partition("=")[::2] for p in query.split("&") if p).get("window", "5m")
                 if w not in ("5m", "1h", "24h", "7d"):
                     return self.reply(400, {"error": "window: 5m, 1h, 24h or 7d"})
-                return self.reply(200, hub.store.speed_window(w, time.time()))
+                now = time.time()  # the hub's clock, so panels can time the chart's slide by it whatever theirs says
+                return self.reply(200, hub.store.speed_window(w, now) | {"now": round(now, 3)})
             self.reply(404, {"error": "not found"})
 
         def do_POST(self):

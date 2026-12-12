@@ -124,10 +124,11 @@ The Speed chart. `5m` is 61 points 5 s apart (the panel's scrolling chart); `1h`
 `7d` 168 x 1 h, averaged, with the window's peak for the "Peak" tile. A slot holds the readings in (t - step, t], so the
 longer windows' newest slot is the last complete one. `end` is the unix time of the last point, lined up
 to the step, so panels draw the same chart. Polled every 5 s while the Speed tab shows (`5m`), every 60 s for the
-longer windows.
+longer windows. `now` is the hub's clock when it answered: the panel times its fetches and the chart's slide by the hub's
+clock (the difference measured at each fetch), since the two clocks can disagree by minutes (Unraid's was 292 s off).
 
 ```json
-{"step_s": 5, "end": 1797113425, "down": [/* 61 */], "up": [/* 61 */], "peak_down": 1480, "peak_up": 42}
+{"step_s": 5, "end": 1797113425, "now": 1797113426.512, "down": [/* 61 */], "up": [/* 61 */], "peak_down": 1480, "peak_up": 42}
 ```
 
 ### `GET /api/v1/network/devices`
