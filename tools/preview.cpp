@@ -50,9 +50,10 @@ int main(int argc, char** argv) {
   spr.setColorDepth(lgfx::color_depth_t::rgb565_nonswapped);  // the panel's frame buffer format, so format bugs show here too
   spr.createSprite(W, H);
   printf("extra fonts: %d of 7 from sd/fonts\n", uiLoadExtraFonts("sd/fonts"));  // tools/mkfonts.py sd
+  uiSetCardDir(".pio/preview");  // container icons and print history (tools/preview_data.py), if any
 
   Data d;
-  Status st{true, true, true, true, true, true, true, true, true, true, true};
+  Status st{true, true, true, true, true, true, true, true, true, true, true, true};
   for (int k = 0; k < HIST_N * 5; k++) {  // 30 minutes, 5 readings per slot: idle, then a gaming session
     int i = k / 5;
     float t = i / float(HIST_N), game = sc == IDLE ? 0 : sc == HOT ? 1.1f : t > 0.45f ? 1 : 0;
@@ -74,7 +75,7 @@ int main(int argc, char** argv) {
     d.nasGpu = 5 + 40 * burst + 3 * noise();  // Jellyfin transcode during the download
     d.nasGpuT = 38 + 14 * burst * fminf((i - 120) / 15.0f, 1) + noise();
     d.nasRam = 15 + 0.5f * noise();
-    uiSample(d, st, k % 5 == 4);
+    uiSample(d, st, k % 5 == 4, 29000000L + k);  // each reading its own minute: ~30 h for the long windows
   }
   d.pcCpu = 31; d.pcCpuT = 61; d.pcGpu = 94; d.pcGpuT = 68; d.pcRam = 47;
   d.nasCpu = 12; d.nasCpuT = 54; d.nasGpu = 38; d.nasGpuT = 51; d.nasRam = 15;
@@ -140,30 +141,62 @@ int main(int argc, char** argv) {
     for (int i = 0; i < d.nDisks; i++) if (d.disks[i].temp > 0) d.disks[i].temp += 0.02f * sinf(k * 0.05f + i);
     d.ctr[5].cpu = sc == IDLE ? 0.1f : sc == HOT ? 90 + 6 * noise() : 30 + 15 * sinf(k * 0.04f) + 5 * noise();  // Jellyfin
     d.ctr[5].memMB = 3200 + k * 0.5f;
-    uiSample(d, st, k % 5 == 4);
+    uiSample(d, st, k % 5 == 4, 29000000L + HIST_N * 5 + k);
   }
 
-  // Stream Deck keys, through the same PNG path Companion's images take.
-  const struct { const char* l1; const char* l2; uint32_t bg; } keys[DECK_KEYS] = {
-      {"SCENE", "Main", 0x1E3A5F}, {"SCENE", "Game", 0x1E3A5F}, {"SCENE", "BRB", 0x1E3A5F}, {"REC", "", 0xC0392B},
-      {"LIVE", "", 0x2D2D2D}, {"MIC", "on", 0x1E7F4F}, {"CAM", "on", 0x1E7F4F}, {"DISCORD", "Mute", 0x5865F2},
-      {"DISCORD", "Deafen", 0x5865F2}, {"LIGHTS", "Desk", 0xB7791F}, {"LIGHTS", "Off", 0x3A3A3A},
-      {"SPOTIFY", "Next", 0x1DB954}, {"VOL", "-", 0x2D2D2D}, {"VOL", "+", 0x2D2D2D}, {"PAGE", "2 >", 0x000000}};
-  for (int i = 0; i < DECK_KEYS; i++) {
-    LGFX_Sprite k;
-    k.setColorDepth(24);
-    k.createSprite(DECK_PX, DECK_PX);
-    k.fillScreen(keys[i].bg);
-    k.setTextColor(0xFFFFFF);
-    k.setTextDatum(middle_center);
-    k.setFont(&fonts::FreeSansBold12pt7b);
-    k.drawString(keys[i].l1, DECK_PX / 2, *keys[i].l2 ? DECK_PX / 2 - 16 : DECK_PX / 2);
-    k.setFont(&fonts::FreeSans12pt7b);
-    k.drawString(keys[i].l2, DECK_PX / 2, DECK_PX / 2 + 18);
-    size_t len = 0;
-    void* png = k.createPng(&len, 0, 0, DECK_PX, DECK_PX);
-    uiDeckKey(i, (const uint8_t*)png, len, true);
-    free(png);
+  // Jellyfin: two streams (one transcoding), the newest items and the library's size. No posters: their titles show.
+  {
+    Jellyfin& j = d.jf;
+    j.known = true;
+    j.movies = 412; j.shows = 58; j.episodes = 2904;
+    if (sc != IDLE) {
+      j.s[0] = {"The Expanse", "S3 / E5 / Triple Point", "Thomas", "Living room TV", "Direct play", "1080p", false,
+                17 * 60000 + 2000, 44 * 60000 + 51000, "a"};
+      j.s[1] = {"Arrival", "Movie / 2016", "Sam", "Bedroom", "Transcode", "4K -> 1080p", false, 81 * 60000, 116 * 60000, "b"};
+      j.nStreams = 2; j.nTranscode = 1;
+    }
+    const char* const latest[][2] = {{"Dune: Part Two", "Movie / 2024"}, {"Severance", "S2 / E8"}, {"The Bear", "S3 / E1"},
+        {"Arrival", "Movie / 2016"}, {"Shogun", "S1 / E10"}, {"Blade Runner 2049", "Movie / 2017"}, {"Andor", "S2 / E3"},
+        {"Fallout", "S1 / E8"}, {"Past Lives", "Movie / 2023"}, {"Slow Horses", "S4 / E6"}, {"Oppenheimer", "Movie / 2023"},
+        {"Foundation", "S2 / E10"}, {"Interstellar", "Movie / 2014"}, {"The Expanse", "S3 / E6"}};
+    for (auto& it : latest) {
+      JfItem& o = j.latest[j.nLatest++];
+      snprintf(o.title, sizeof o.title, "%s", it[0]);
+      snprintf(o.sub, sizeof o.sub, "%s", it[1]);
+      snprintf(o.poster, sizeof o.poster, "p%d", j.nLatest);
+    }
+  }
+  // Network: Pi-hole's day (a sine of activity, a fifth blocked), its top lists, and the router's devices.
+  {
+    NetStats& n = d.net;
+    n.piKnown = n.routerKnown = true;
+    n.queries = 48213; n.blocked = 9871; n.pctBlocked = 20.5f; n.clients = 23;
+    n.blocking = sc != HOT; n.pausedS = sc == HOT ? 252 : 0;
+    n.nHist = NET_HIST;
+    for (int i = 0; i < NET_HIST; i++) {
+      float hr = i / 6.0f, act = 0.25f + 0.55f * fmaxf(0, sinf((hr - 6) / 24 * 2 * 3.14159f)) + 0.15f * (hr >= 18);
+      n.histTotal[i] = uint16_t(400 * (act + 0.05f * noise()));
+      n.histBlocked[i] = uint16_t(n.histTotal[i] * (0.2f + 0.04f * noise()));
+    }
+    const char* const blocked[] = {"doubleclick.net", "app-measurement.com", "ads.roku.com", "graph.facebook.com", "telemetry.microsoft.com"};
+    const int bc[] = {1204, 988, 742, 611, 530};
+    for (int i = 0; i < 5; i++) { snprintf(n.topBlocked[i].name, 40, "%s", blocked[i]); n.topBlocked[i].count = bc[i]; }
+    n.nTopBlocked = 5;
+    const struct { const char* name; const char* ip; const char* link; int sig, q; } dv[] = {
+        {"LivingRmAppleTV", "192.168.1.6", "5GHz", 56, 8912}, {"Pixel-9", "192.168.1.52", "5GHz", 90, 6405},
+        {"WINTERMUTE", "192.168.1.10", "wired", -1, 5877}, {"SAGA", "192.168.1.99", "wired", -1, 4120},
+        {"Bambu-P1S", "192.168.1.19", "2.4GHz", 55, 1033}, {"serverpanel", "192.168.1.17", "5GHz", 70, 702},
+        {"Tesla_Model_3", "192.168.1.8", "2.4GHz", 36, 655}, {"WLEDWALL", "192.168.1.4", "2.4GHz", 47, 212},
+        {"wled-adfdb0", "192.168.1.2", "2.4GHz", 55, 180}, {"MacBookAir", "192.168.1.5", "wired", -1, 96}};
+    for (auto& x : dv) {
+      NetDev& e = n.dev[n.nDevs++];
+      snprintf(e.name, sizeof e.name, "%s", x.name); snprintf(e.ip, sizeof e.ip, "%s", x.ip);
+      snprintf(e.link, sizeof e.link, "%s", x.link); e.signal = x.sig; e.queries = x.q;
+      (x.sig < 0 ? n.nWired : n.nWifi)++;
+    }
+    for (int i = 0; i < 4; i++) { snprintf(n.topClients[i].name, 40, "%s", dv[i].name); n.topClients[i].count = dv[i].q; }
+    n.nTopClients = 4;
+    n.todayDownMB = 2402; n.todayUpMB = 48.18f; n.downBps = 18.4e6f; n.upBps = 1.2e6f;
   }
 
   tm clock = {};
@@ -282,35 +315,44 @@ int main(int argc, char** argv) {
   }
   // Pages, plus detail views opened by simulated taps (tapX < 0 = no tap) on the page as drawn,
   // which also exercises the tap targets: first gauge, first disk row, first container row.
-  const struct { Page page; int tapX, tapY; const char* file; int tap2X = -1, tap2Y = 0; } shots[] = {
+  // graph: a graph window to show (0 = the default).
+  const struct { Page page; int tapX, tapY; const char* file; int tap2X = -1, tap2Y = 0; uint8_t graph = 0; } shots[] = {
       {PAGE_PC, -1, 0, "preview.png"}, {PAGE_NAS, -1, 0, "preview-nas.png"},
       {PAGE_STORAGE, -1, 0, "preview-storage.png"}, {PAGE_DOCKER, -1, 0, "preview-docker.png"},
       {PAGE_PRINTER, -1, 0, "preview-printer.png"},
       {PAGE_PC, 200, 260, "preview-detail-gauge.png"},       // the CPU load lane
-      {PAGE_PRINTER, 830, 230, "preview-detail-printer.png"},  // the nozzle card
+      {PAGE_PRINTER, 830, 210, "preview-detail-printer.png"},  // the nozzle card
+      {PAGE_PRINTER, 220, 568, "preview-printer-temps.png"},   // the dock's Temps tab
+      {PAGE_PRINTER, 450, 568, "preview-printer-lapses.png"},  // the dock's Timelapses tab
       {PAGE_PRINTER, 300, 200, "preview-camera.png"},          // the camera image: full-screen view
+      {PAGE_PRINTER, 830, 100, "preview-prints.png"},          // the job card: the History tab
       {PAGE_STORAGE, 130, 280, "preview-detail-disk.png"},
       {PAGE_DOCKER, 300, 130, "preview-detail-container.png"},
+      {PAGE_NAS, -1, 0, "preview-nas-24h.png", -1, 0, GRAPH_24H},          // the long windows
+      {PAGE_PC, 200, 260, "preview-detail-gauge-7d.png", -1, 0, GRAPH_7D},
       {PAGE_PC, 990, 28, "preview-settings.png"},  // the gear, far right of the status bar
       {PAGE_PC, 990, 28, "preview-settings-function.png", 880, 104},  // then the Function dropdown
-      {PAGE_COUNT, -1, 0, "preview-launcher.png"},     // PAGE_COUNT = the launcher
-      {PAGE_COUNT, 510, 470, "preview-macro.png"},     // launcher, then the Macro Pad tile
-      {PAGE_COUNT, 850, 470, "preview-deck.png"},      // launcher, then the Stream Deck tile
-      {PAGE_COUNT, 170, 470, "preview-spotify.png"},   // launcher, then the Spotify tile
-      {PAGE_COUNT, 170, 470, "preview-spotify-volume.png", 853, 554},  // then its volume button: the slider
-      {PAGE_COUNT, 170, 470, "preview-spotify-library.png", 57, 554},  // then the library button
-      {PAGE_COUNT, 170, 470, "preview-spotify-devices.png", 967, 554}, // then the devices button
-      {PAGE_COUNT, 760, 300, "preview-radar.png"},     // launcher, then the Weather Radar tile
-      {PAGE_COUNT, 760, 300, "preview-radar-location.png", 80, 88},  // then its place chip: the location sheet
-      {PAGE_COUNT, 760, 300, "preview-radar-alert.png", 480, 88}};   // then the alert banner (hot): the alert sheet
+      {PAGE_COUNT, -1, 0, "preview-launcher.png"},     // PAGE_COUNT = home
+      {PAGE_COUNT, 600, 480, "preview-jellyfin.png"},  // home, then the Jellyfin module
+      {PAGE_COUNT, 600, 480, "preview-jellyfin-latest.png", 330, 568},  // then its Recently added tab
+      {PAGE_COUNT, 880, 480, "preview-network.png"},   // home, then the Network module
+      {PAGE_COUNT, 880, 480, "preview-network-devices.png", 262, 568},  // then its Devices tab
+      {PAGE_COUNT, 880, 300, "preview-spotify.png"},   // home, then the Spotify module
+      {PAGE_COUNT, 880, 300, "preview-spotify-library.png", 300, 568},  // then the library button
+      {PAGE_COUNT, 880, 300, "preview-spotify-devices.png", 415, 568}, // then the devices button
+      {PAGE_COUNT, 600, 300, "preview-radar.png"},     // home, then the Weather Radar module
+      {PAGE_COUNT, 600, 300, "preview-radar-location.png", 80, 88},  // then its place chip: the location sheet
+      {PAGE_COUNT, 600, 300, "preview-radar-alert.png", 480, 88}};   // then the alert banner (hot): the alert sheet
+  const uint8_t graphDefault = settings.graphMin;
   for (auto& shot : shots) {
+    settings.graphMin = shot.graph ? shot.graph : graphDefault;
     uiShowPage(shot.page);
     SysInfo sys = {-58, "192.168.1.50", 3 * 86400 + 4 * 3600, 402, 31200, {2, 1, 14, 6, 1}};
     if (sc == OFFLINE) sys.ageS[0] = sys.ageS[3] = sys.ageS[4] = 372;
     if (sc == IDLE) { clock.tm_hour = 3; clock.tm_min = 12; }
     const tm* clk = sc == OFFLINE ? nullptr : &clock;
     bool night = sc == NIGHT;
-    st.usb = st.deck = st.cam = sc != OFFLINE;
+    st.jellyfin = st.pihole = st.router = st.cam = sc != OFFLINE;
     uiDraw(d, st, clk, night, sys);
     if (shot.tapX >= 0) { uiTap(shot.tapX, shot.tapY); uiDraw(d, st, clk, night, sys); }
     if (shot.tap2X >= 0) { uiTap(shot.tap2X, shot.tap2Y); uiDraw(d, st, clk, night, sys); }
@@ -324,6 +366,14 @@ int main(int argc, char** argv) {
     fclose(f);
     free(png);
     printf("wrote %s (%zu bytes)\n", file, len);
+  }
+  if (uiPhoto(sc == OFFLINE ? nullptr : &clock)) {  // the photo frame, from .pio/preview/photos (tools/photos.py)
+    char file[512];
+    snprintf(file, sizeof file, "%spreview-photo.png", prefix);
+    size_t len = 0;
+    void* png = spr.createPng(&len, 0, 0, W, H);
+    if (FILE* f = png ? fopen(file, "wb") : nullptr) { fwrite(png, 1, len, f); fclose(f); printf("wrote %s\n", file); }
+    free(png);
   }
   return 0;
 }

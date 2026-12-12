@@ -6,6 +6,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <utility>
+#include <vector>
 
 #define DEGC "\xC2\xB0" "C"  // UTF-8 degree sign + C (the VLW fonts include U+00B0)
 #define DEG "\xC2\xB0"
@@ -13,22 +14,24 @@
 // ---------- palette (uint32_t = RGB888 in LovyanGFX) ----------
 // The palette as it shows by day; night mode scales it by THEME_NIGHT / THEME_DAY (config.h), so the whole theme
 // dims in software even if the backlight can't.
+// The instrument look: true black, warm off-white, one signal orange for what's live or selected, green status LEDs.
+// The old names stay as roles: CYAN is series 1 (the accent), PINK series 2 (off-white), the rest greys.
 constexpr uint32_t BASE[] = {
-    0x0F1419, 0x1A2129, 0x2A333D, 0x232B35,  // bg, card, track, grid: slate blue-gray
-    0xE6EAF0, 0x9AA6B6, 0x66717F,            // text, muted, dim
-    0x2FB1FF, 0x9A7BE6, 0x2394D6, 0x34D29A,  // cyan (series 1), violet, blue, green
-    0xFFD050, 0xFF6A4A,                      // amber, red: status only, kept apart from the series colors
-    0x2EDBA3, 0xFF7BAD, 0xE8A6FF};           // teal, pink (series 2), orchid: gradient tops
-// Series 1/2 (cyan/pink), gradient tops and amber/red pass the dataviz palette checks (CVD, contrast) at THEME_DAY.
+    0x050505, 0x111112, 0x262628, 0x1C1C1E,  // bg, card (module), track (unlit segment), grid
+    0xEDEBE6, 0x85837E, 0x4A4946,            // text, muted, dim
+    0xFF5B1F, 0xB8B6B0, 0x1A1A1C, 0x5BE38A,  // cyan = the accent (series 1), violet = light grey, blue = selected pill, green LED
+    0xFFC34D, 0xFF3B30,                      // amber, red: status only
+    0x85837E, 0xEDEBE6, 0x85837E,            // teal, pink (series 2), orchid
+    0x1F1F21};                               // line: module borders, the dock's top edge
 static uint32_t C_BG, C_CARD, C_TRACK, C_GRID, C_TEXT, C_MUTED, C_DIM, C_CYAN, C_VIOLET, C_BLUE, C_GREEN, C_AMBER, C_RED,
-    C_TEAL, C_PINK, C_ORCHID;
+    C_TEAL, C_PINK, C_ORCHID, C_LINE;
 
 static float palK = 1;  // the current palette scale: THEME_DAY or THEME_NIGHT
 static void setPalette(float k) {
   palK = k;
   uint32_t* slots[] = {&C_BG, &C_CARD, &C_TRACK, &C_GRID, &C_TEXT, &C_MUTED, &C_DIM,
-                       &C_CYAN, &C_VIOLET, &C_BLUE, &C_GREEN, &C_AMBER, &C_RED, &C_TEAL, &C_PINK, &C_ORCHID};
-  for (int i = 0; i < 16; i++) {
+                       &C_CYAN, &C_VIOLET, &C_BLUE, &C_GREEN, &C_AMBER, &C_RED, &C_TEAL, &C_PINK, &C_ORCHID, &C_LINE};
+  for (int i = 0; i < 17; i++) {
     uint32_t c = BASE[i];
     auto ch = [&](int s) { return uint32_t(((c >> s) & 255) * k) << s; };
     *slots[i] = ch(16) | ch(8) | ch(0);
@@ -41,19 +44,25 @@ static void setPalette(float k) {
 static const lgfx::IFont *F_SMALL = &fonts::DejaVu12, *F_BODY = &fonts::FreeSans9pt7b, *F_BODYB = &fonts::FreeSansBold9pt7b,
                          *F_STAT = &fonts::FreeSans12pt7b, *F_TITLE = &fonts::FreeSansBold12pt7b,
                          *F_BIG = &fonts::FreeSansBold18pt7b, *F_HUGE = &fonts::FreeSansBold24pt7b,
-                         *F_CLOCK = &fonts::Orbitron_Light_24, *F_XL = &fonts::FreeSansBold24pt7b;
+                         *F_CLOCK = &fonts::Orbitron_Light_24, *F_XL = &fonts::FreeSansBold24pt7b,
+                         *F_NUM = &fonts::FreeSansBold24pt7b,  // hero values: digits only
+                         // JetBrains Mono: letter-spaced labels, the status line and table figures, mid and card readings
+                         *F_LABEL = &fonts::DejaVu12, *F_MONO = &fonts::DejaVu12, *F_MONOM = &fonts::FreeSans12pt7b,
+                         *F_MONOL = &fonts::FreeSans18pt7b;
 #ifdef FONT_HEADER
 #include FONT_HEADER
 static void initFonts() {
-  static lgfx::PointerWrapper wrap[9];  // the fonts read glyph bitmaps through these on every draw: keep them alive
-  static lgfx::VLWfont vlw[9];
-  const struct { const uint8_t* data; size_t len; const lgfx::IFont** role; } f[9] = {
+  static lgfx::PointerWrapper wrap[14];  // the fonts read glyph bitmaps through these on every draw: keep them alive
+  static lgfx::VLWfont vlw[14];
+  const struct { const uint8_t* data; size_t len; const lgfx::IFont** role; } f[14] = {
       {vlw_small, sizeof vlw_small, &F_SMALL}, {vlw_body, sizeof vlw_body, &F_BODY},
       {vlw_bodyb, sizeof vlw_bodyb, &F_BODYB}, {vlw_stat, sizeof vlw_stat, &F_STAT},
       {vlw_title, sizeof vlw_title, &F_TITLE}, {vlw_big, sizeof vlw_big, &F_BIG},
       {vlw_huge, sizeof vlw_huge, &F_HUGE},    {vlw_clock, sizeof vlw_clock, &F_CLOCK},
-      {vlw_xl, sizeof vlw_xl, &F_XL}};
-  for (int i = 0; i < 9; i++) {
+      {vlw_xl, sizeof vlw_xl, &F_XL},          {vlw_num, sizeof vlw_num, &F_NUM},
+      {vlw_label, sizeof vlw_label, &F_LABEL}, {vlw_mono, sizeof vlw_mono, &F_MONO},
+      {vlw_monom, sizeof vlw_monom, &F_MONOM}, {vlw_monol, sizeof vlw_monol, &F_MONOL}};
+  for (int i = 0; i < 14; i++) {
     wrap[i].set(f[i].data, f[i].len);
     if (vlw[i].loadFont(&wrap[i])) *f[i].role = &vlw[i];  // keep the bitmap font if a VLW one fails to load
   }
@@ -63,7 +72,7 @@ static void initFonts() {}
 #endif
 
 // Icons: Material Symbols drawn as text (ICON_* strings, tools/mkfonts.py icons): extra small (18 px: pills), small
-// (28 px: status bar, tabs, rows), medium (40 px: Spotify, macro keys, launcher, weather) and large (80 px: placeholders).
+// (28 px: status bar, tabs, rows), medium (40 px: Spotify, launcher, weather) and large (80 px: placeholders).
 #include "fonts/icons.h"
 static const lgfx::IFont *I_XS = F_SMALL, *I_S = F_SMALL, *I_M = F_SMALL, *I_L = F_SMALL;
 static void initIcons() {
@@ -155,16 +164,47 @@ int uiLoadExtraFonts(const char* dir) {
 }
 
 // ---------- history ----------
-// Each graph point is the mean of every reading taken during its slot, not one instant reading.
+// Each graph point is the mean of every reading taken during its slot, not one instant reading. The short ring
+// covers the 15/30/60 min window (cleared when that changes); every series also keeps the long windows in tiers.
+struct Tiers;
 struct Hist {
   float v[HIST_N]; int head = 0, count = 0;
   double sum = 0; int n = 0;
-  void add(float x) { if (!isnan(x)) { sum += x; n++; } }
+  Tiers* tiers = nullptr;  // 6 h / 24 h / 7 d; made on the first reading (4+ KB, so the heap puts it in PSRAM)
+  void add(float x);
   void commit() { push(n ? float(sum / n) : NAN); sum = 0; n = 0; }
   void push(float x) { v[head] = x; head = (head + 1) % HIST_N; if (count < HIST_N) count++; }
   float at(int i) const { return v[(head - count + i + HIST_N) % HIST_N]; }  // 0 = oldest
   float max() const { float m = 0; for (int i = 0; i < count; i++) if (at(i) > m) m = at(i); return m; }
+  void clearShort() { head = count = 0; sum = 0; n = 0; }
+  void minute(long prev, long now);
 };
+// The long windows: 360 points each of 1, 4 and 28 minutes, fed from per-minute means and lined up with the clock
+// (a 4-minute point closes when the minute count passes a multiple of 4), so they carry on across a reboot.
+static constexpr int TIER_MIN[3] = {1, 4, 28};
+struct Tiers { Hist t[3]; double ms = 0; int mn = 0; double ts[3] = {}; int tn[3] = {}; };
+void Hist::add(float x) {
+  if (!tiers) tiers = new Tiers();
+  if (isnan(x)) return;
+  sum += x; n++;
+  tiers->ms += x; tiers->mn++;
+}
+// Minute prev has ended and it's now minute `now` (minutes since 1970): close each tier span that ended, with gaps
+// (no readings, or the panel was off) as empty points.
+void Hist::minute(long prev, long now) {
+  if (!tiers) return;
+  Tiers& T = *tiers;
+  const float m = T.mn ? float(T.ms / T.mn) : NAN;
+  T.ms = 0; T.mn = 0;
+  for (int k = 0; k < 3; k++) {
+    if (!isnan(m)) { T.ts[k] += m; T.tn[k]++; }
+    const long spans = now / TIER_MIN[k] - prev / TIER_MIN[k];
+    if (spans <= 0) continue;
+    T.t[k].push(T.tn[k] ? float(T.ts[k] / T.tn[k]) : NAN);
+    T.ts[k] = 0; T.tn[k] = 0;
+    for (long i = 1; i < std::min(spans, long(HIST_N)); i++) T.t[k].push(NAN);
+  }
+}
 static Hist hPcCpu, hPcGpu, hPcCpuT, hPcGpuT, hPcRam, hNasCpu, hNasCpuT, hNasGpu, hNasGpuT, hNasRam, hRx, hTx, hPrNoz, hPrBed;
 #define ALL_HIST &hPcCpu, &hPcGpu, &hPcCpuT, &hPcGpuT, &hPcRam, &hNasCpu, &hNasCpuT, &hNasGpu, &hNasGpuT, &hNasRam, &hRx, &hTx, \
                  &hPrNoz, &hPrBed
@@ -181,7 +221,10 @@ static Named* named(Named* pool, int n, const char* name, bool create) {
   return nullptr;
 }
 
-void uiSample(const Data& d, const Status& s, bool commit) {
+static long sampleMinute = -1;  // the minute the readings now coming in belong to
+static void forEachHist(void (*fn)(Hist&));
+
+void uiSample(const Data& d, const Status& s, bool commit, long minute) {
   hPcCpu.add(s.pc ? d.pcCpu : NAN);    hPcGpu.add(s.pc ? d.pcGpu : NAN);
   hPcCpuT.add(s.pc ? d.pcCpuT : NAN);  hPcGpuT.add(s.pc ? d.pcGpuT : NAN);
   hPcRam.add(s.pc ? d.pcRam : NAN);
@@ -200,24 +243,143 @@ void uiSample(const Data& d, const Status& s, bool commit) {
       h->a.add(up ? d.ctr[i].cpu : NAN);
       h->b.add(up ? d.ctr[i].memMB : NAN);
     }
+  if (minute >= 0 && minute != sampleMinute) {  // a new minute: the last one's readings go into the long windows
+    static long from, to;  // static, for the capture-free lambda
+    from = sampleMinute;
+    to = minute;
+    if (from >= 0) forEachHist([](Hist& h) { h.minute(from, to); });
+    sampleMinute = minute;
+  }
   if (!commit) return;
   for (Hist* h : {ALL_HIST}) h->commit();
   for (int i = 0; i < MAX_DISKS; i++) if (diskH[i].name[0]) { diskH[i].a.commit(); diskH[i].b.commit(); }
   for (int i = 0; i < MAX_CTR; i++) if (ctrH[i].name[0]) { ctrH[i].a.commit(); ctrH[i].b.commit(); }
 }
 
-// Graph window change: old points were spaced differently, so start the graphs over.
-static void clearHistory() {
-  for (Hist* h : {ALL_HIST}) *h = Hist();
-  for (Named& n : diskH) { n.a = Hist(); n.b = Hist(); }
-  for (Named& n : ctrH) { n.a = Hist(); n.b = Hist(); }
+static void forEachHist(void (*fn)(Hist&)) {
+  for (Hist* h : {ALL_HIST}) fn(*h);
+  for (Named* pool : {diskH, ctrH})
+    for (int i = 0; i < MAX_CTR; i++) if (pool[i].name[0]) { fn(pool[i].a); fn(pool[i].b); }
+}
+static_assert(MAX_DISKS == MAX_CTR, "forEachHist walks both pools with one count");
+
+// Short graph window change: old points were spaced differently, so start the short rings over. The long windows
+// keep going.
+static void clearHistory() { forEachHist([](Hist& h) { h.clearShort(); }); }
+
+// The ring a graph shows for the current window: the short ring, or one of the long windows' tiers.
+static const Hist& shown(const Hist& h) {
+  static Hist none;  // a series with no readings yet
+  const int k = settings.graphMin == GRAPH_6H ? 0 : settings.graphMin == GRAPH_24H ? 1 : settings.graphMin == GRAPH_7D ? 2 : -1;
+  return k < 0 ? h : h.tiers ? h.tiers->t[k] : none;
+}
+static int shortMin() { return std::min(graphMinutes(settings.graphMin), 60); }  // the short ring's window
+int uiGraphSlotMs() { return shortMin() * 60000 / HIST_N; }
+
+// "last 15 min", "last 24 h", "last 7 days"
+static const char* windowText(char* buf, size_t n, const char* fmt) {
+  const int m = graphMinutes(settings.graphMin);
+  char w[16];
+  if (m < 60) snprintf(w, sizeof w, "%d min", m);
+  else if (m < 1440 * 2) snprintf(w, sizeof w, "%d h", m / 60);
+  else snprintf(w, sizeof w, "%d days", m / 1440);
+  snprintf(buf, n, fmt, w);
+  return buf;
+}
+
+// ---------- history on the card (main.cpp reads and writes the file) ----------
+// Every series' short ring and long tiers, and the disk and container names they belong to. ~450 KB.
+struct HistHeader { uint32_t magic, version; int32_t minute; uint8_t graphMin, pad[3]; };
+static constexpr uint32_t HIST_MAGIC = 0x54534948, HIST_VERSION = 1;  // "HIST"
+static constexpr size_t RING_BYTES = 8 + HIST_N * 4, SERIES_BYTES = RING_BYTES * 4,
+                        HIST_FILE = sizeof(HistHeader) + 14 * SERIES_BYTES + 2 * MAX_CTR * (28 + 2 * SERIES_BYTES);
+
+static uint8_t* putRing(uint8_t* p, const Hist* r) {
+  const int32_t hc[2] = {r ? r->head : 0, r ? r->count : 0};
+  memcpy(p, hc, 8);
+  if (r) memcpy(p + 8, r->v, HIST_N * 4);
+  else memset(p + 8, 0, HIST_N * 4);
+  return p + RING_BYTES;
+}
+static uint8_t* putSeries(uint8_t* p, const Hist& h) {
+  p = putRing(p, &h);
+  for (int k = 0; k < 3; k++) p = putRing(p, h.tiers ? &h.tiers->t[k] : nullptr);
+  return p;
+}
+static const uint8_t* getRing(const uint8_t* p, Hist& r) {
+  int32_t hc[2];
+  memcpy(hc, p, 8);
+  if (hc[0] >= 0 && hc[0] < HIST_N && hc[1] >= 0 && hc[1] <= HIST_N) {
+    r.head = hc[0]; r.count = hc[1]; r.sum = 0; r.n = 0;
+    memcpy(r.v, p + 8, HIST_N * 4);
+  }
+  return p + RING_BYTES;
+}
+static const uint8_t* getSeries(const uint8_t* p, Hist& h, bool shortToo) {
+  if (shortToo) getRing(p, h);
+  p += RING_BYTES;
+  int32_t counts[3];
+  for (int k = 0; k < 3; k++) memcpy(&counts[k], p + k * RING_BYTES + 4, 4);
+  if ((counts[0] || counts[1] || counts[2]) && !h.tiers) h.tiers = new Tiers();
+  for (int k = 0; k < 3; k++) p = h.tiers ? getRing(p, h.tiers->t[k]) : p + RING_BYTES;
+  return p;
+}
+
+uint8_t* uiHistorySave(size_t& len) {
+  len = 0;
+  if (sampleMinute < 0) return nullptr;  // no clock yet: the tiers can't be lined up
+  uint8_t* buf = (uint8_t*)malloc(HIST_FILE);
+  if (!buf) return nullptr;
+  const HistHeader hd = {HIST_MAGIC, HIST_VERSION, int32_t(sampleMinute), settings.graphMin, {}};
+  memcpy(buf, &hd, sizeof hd);
+  uint8_t* p = buf + sizeof hd;
+  for (Hist* h : {ALL_HIST}) p = putSeries(p, *h);
+  for (Named* pool : {diskH, ctrH})
+    for (int i = 0; i < MAX_CTR; i++) {
+      memcpy(p, pool[i].name, 28);
+      p = putSeries(putSeries(p + 28, pool[i].a), pool[i].b);
+    }
+  len = HIST_FILE;
+  return buf;
+}
+
+bool uiHistoryLoad(const uint8_t* buf, size_t len, long minute) {
+  HistHeader hd;
+  if (len != HIST_FILE || minute < 0) return false;
+  memcpy(&hd, buf, sizeof hd);
+  if (hd.magic != HIST_MAGIC || hd.version != HIST_VERSION || hd.minute > minute) return false;
+  const bool sameShort = hd.graphMin == settings.graphMin || (hd.graphMin > 60 && settings.graphMin > 60);
+  const uint8_t* p = buf + sizeof hd;
+  for (Hist* h : {ALL_HIST}) p = getSeries(p, *h, sameShort);
+  for (Named* pool : {diskH, ctrH})
+    for (int i = 0; i < MAX_CTR; i++) {
+      memcpy(pool[i].name, p, 28);
+      pool[i].name[27] = 0;
+      p = getSeries(getSeries(p + 28, pool[i].a, sameShort), pool[i].b, sameShort);
+    }
+  // The gap since the save: empty points in the long tiers, and in the short ring if it was kept.
+  static long from, to, gapSlots;
+  from = hd.minute;
+  to = minute;
+  gapSlots = sameShort ? std::min((to - from) * 60000 / uiGraphSlotMs(), long(HIST_N)) : 0;
+  forEachHist([](Hist& h) {
+    h.minute(from, to);
+    for (long i = 0; i < gapSlots; i++) h.push(NAN);
+  });
+  sampleMinute = minute;
+  return true;
 }
 
 // ---------- navigation state + tap targets ----------
 // Every tappable thing registers its rectangle while it is drawn; uiTap() matches against the last frame.
-enum Act : uint8_t { ACT_PAGE, ACT_GAUGE, ACT_DISK, ACT_CTR, ACT_SETTINGS, ACT_SET, ACT_APP, ACT_MACRO, ACT_DECK, ACT_CAM,
+enum Act : uint8_t { ACT_PAGE, ACT_GAUGE, ACT_DISK, ACT_CTR, ACT_SETTINGS, ACT_SET, ACT_APP, ACT_JFTAB, ACT_NETTAB, ACT_CAM,
                     ACT_RADAR,    // an op on the radar screen or its location sheet (RadarOp)
-                    ACT_SPOTIFY };  // a Spotify control (SpotifyCmd); seek and volume read the tap's x
+                    ACT_SPOTIFY,  // a Spotify control (SpotifyCmd); seek and volume read the tap's x
+                    ACT_PRINTS,   // the printer's job card: the print history
+                    ACT_HOME,     // the dock's Home button
+                    ACT_PRTAB,    // a printer tab (PrTab)
+                    ACT_SPTAB,    // a Spotify tab: 0 the player, 1 the library, 2 the devices
+                    ACT_NET };    // the Network app: pause or resume blocking, the next page of devices
 enum GaugeId : uint8_t { G_PC_CPU, G_PC_CPUT, G_PC_GPU, G_PC_GPUT, G_PC_RAM, G_NAS_CPU, G_NAS_CPUT, G_NAS_RAM, G_NAS_GPU, G_NAS_GPUT,
                         G_PR_NOZ, G_PR_BED,
                         G_ARRAY };  // also indexes the detail table in drawDetail; ARRAY opens the storage page instead
@@ -231,25 +393,29 @@ static void hit(int x, int y, int w, int h, Act act, uint8_t arg, const char* na
   snprintf(t.name, sizeof t.name, "%s", name);
 }
 
-enum Detail : uint8_t { DET_NONE, DET_GAUGE, DET_DISK, DET_CTR, DET_SETTINGS, DET_CAMERA };
+enum Detail : uint8_t { DET_NONE, DET_GAUGE, DET_DISK, DET_CTR, DET_SETTINGS, DET_CAMERA, DET_PRINTS };
+static bool printsRead = false, lapsesRead = false;  // the History and Timelapses tabs read the card once per visit
 static Page page = PAGE_PC;
 static Detail detail = DET_NONE;
 static bool home = false;  // launcher showing; the apps keep their state underneath
 static uint8_t app = FN_STATS;  // an app's Function: any but FN_LAUNCHER
+enum PrTab : uint8_t { PR_LIVE, PR_TEMPS, PR_HISTORY, PR_LAPSES, PR_TABS };
+static uint8_t prTab = PR_LIVE;  // the printer app's tab
 static bool dropOpen = false;   // settings: Function dropdown list showing
 static bool radarSheet = false; // weather radar: the location sheet is open
-static bool spVolume = false;   // spotify: the control strip shows the volume slider instead of the buttons
 static uint8_t spSheet = 0;     // spotify: 0 the player, or the library or devices sheet (SPU_LIBRARY, SPU_DEVICES)
 static int8_t radarAlert = -1;  // weather radar: the alert sheet shows this alert; -1 = closed
-static int8_t macroTapped = -1, macroFlash = -1;  // flash: key drawn highlighted for one frame
-const Macro MACROS[] = MACRO_KEYS;
-const int N_MACROS = sizeof MACROS / sizeof MACROS[0];
+static uint8_t jfTab = 0, netTab = 0, netPage = 0;  // tabs: Now playing / Recently added; Overview / Devices
+static int netPauseReq = -1;
+static bool netBlocking = true;  // as last drawn: what the pause button does
+enum : uint8_t { NET_PAUSE, NET_PAGE };  // ACT_NET
 static uint8_t detailGauge = 0;
 static char detailName[28] = "";
 
-void uiShowPage(Page p) {  // PAGE_COUNT = launcher
+void uiShowPage(Page p) {  // PAGE_COUNT = launcher; PAGE_PRINTER = the printer app
   home = p >= PAGE_COUNT;
-  if (!home) { page = p; app = FN_STATS; }
+  if (p == PAGE_PRINTER) { app = FN_PRINTER; prTab = PR_LIVE; }
+  else if (!home) { page = p; app = FN_STATS; }
   detail = DET_NONE;
 }
 void uiShowLauncher() { home = true; detail = DET_NONE; }
@@ -258,10 +424,7 @@ static void openFunction() {  // switch to the Function's app (or the launcher),
   if (!home) app = settings.function;
 }
 void uiHome() { detail = DET_NONE; page = Page(settings.startPage); openFunction(); }
-int uiTakeMacro() { int m = macroTapped; macroTapped = -1; return m; }
-static int8_t deckTapped = -1, deckFlash = -1;
-int uiTakeDeckPress() { int k = deckTapped; deckTapped = -1; return k; }
-void uiNextPage() { if (detail == DET_NONE && !home && app == FN_STATS) page = Page((page + 1) % PAGE_COUNT); }
+void uiNextPage() { if (detail == DET_NONE && !home && app == FN_STATS) page = Page((page + 1) % STATS_PAGES); }
 
 void uiSwipe(int dir) {  // +1 = next page, -1 = previous; in a detail view any swipe just closes it
   if (detail != DET_NONE) { detail = DET_NONE; return; }
@@ -271,8 +434,11 @@ void uiSwipe(int dir) {  // +1 = next page, -1 = previous; in a detail view any 
     radarAlert = -1;
     return;
   }
-  if (home || app != FN_STATS) return;  // only server stats has pages
-  page = Page((page + PAGE_COUNT + dir) % PAGE_COUNT);
+  if (!home && app == FN_PRINTER) { prTab = (prTab + PR_TABS + dir) % PR_TABS; return; }
+  if (!home && app == FN_JELLYFIN) { jfTab ^= 1; return; }  // two tabs each: either way is the other one
+  if (!home && app == FN_NETWORK) { netTab ^= 1; netPage = 0; return; }
+  if (home || app != FN_STATS) return;
+  page = Page((page + STATS_PAGES + dir) % STATS_PAGES);
 }
 
 static void applyOp(uint8_t op);
@@ -311,11 +477,20 @@ void uiTap(int x, int y) {
         radarSheet = false;
         radarAlert = -1;
         spSheet = 0;
-        spVolume = false;
+        prTab = PR_LIVE;
+        jfTab = netTab = netPage = 0;
         return;
-      case ACT_MACRO: macroTapped = macroFlash = t.arg; return;
-      case ACT_DECK: deckTapped = deckFlash = t.arg; return;
+      case ACT_JFTAB: jfTab = t.arg; return;
+      case ACT_NETTAB: netTab = t.arg; netPage = 0; return;
+      case ACT_NET:
+        if (t.arg == NET_PAUSE) netPauseReq = netBlocking ? 300 : 0;
+        else netPage++;
+        return;
       case ACT_CAM: detail = DET_CAMERA; return;
+      case ACT_PRINTS: prTab = PR_HISTORY; printsRead = false; return;
+      case ACT_SPTAB: spotifyOp(t.arg == 1 ? 102 : t.arg == 2 ? 103 : 104, 0); return;  // SPU_LIBRARY, _DEVICES, _SHEET_CLOSE
+      case ACT_PRTAB: prTab = t.arg; printsRead = lapsesRead = false; return;
+      case ACT_HOME: home = true; return;
       case ACT_RADAR: radarOp(t.arg); return;
       case ACT_SPOTIFY: spotifyOp(t.arg, clampf((x - t.x - 12) / float(t.w - 24), 0, 1)); return;  // 12: the hit's padding
     }
@@ -340,6 +515,11 @@ static uint32_t mix(uint32_t a, uint32_t b, float t) {  // t=1 -> a
   auto ch = [&](int s) { return uint32_t(((a >> s) & 255) * t + ((b >> s) & 255) * (1 - t)) << s; };
   return ch(16) | ch(8) | ch(0);
 }
+static uint32_t rgb888(uint16_t c) { return (c >> 11) * 255 / 31 << 16 | (c >> 5 & 63) * 255 / 63 << 8 | (c & 31) * 255 / 31; }
+// A PNG from <card>/icons/<folder>/<key>.png at size x size, with its transparency; nullptr if there's none.
+struct Icon { int size; std::vector<uint32_t> argb; };
+static const Icon* cardIcon(const char* folder, const char* key, int size);
+static void drawIcon(const Icon* ic, int x, int y);
 static uint32_t sev(float v, float warn, float crit, uint32_t base) {
   return v >= crit ? C_RED : v >= warn ? C_AMBER : base;
 }
@@ -419,21 +599,20 @@ static std::pair<float, float> chart(int x, int y, int w, int h, const Hist& a, 
     float f = clampf((v - vlo) / (vhi - vlo), 0, 1);
     return y + h - 3 - (sqrtY ? sqrtf(f) : f) * (h - 6);
   };
-  const uint32_t top = mix(col, under, 0.30f), bot = mix(col, under, 0.02f);
+  const uint32_t top = mix(col, under, 0.16f), bot = mix(col, under, 0.02f);
   XScale sx(x, w, a.count);
   for (int i = 0; i < a.count; i++) {
     if (isnan(sm[i])) continue;
     int yv = py(sm[i]);
     for (int gx = sx.xa(i); gx < sx.xb(i); gx++)
-      for (int yy = yv; yy < y + h; yy++) spr.drawPixel(gx, yy, dither(mix(top, bot, 1 - float(yy - y) / h), gx, yy));
+      for (int yy = yv; yy < y + h; yy++) {
+        const float f = 1 - float(yy - y) / h;
+        spr.drawPixel(gx, yy, dither(mix(top, bot, f), gx, yy));
+      }
   }
   for (int i = 1; i < a.count; i++)
-    if (!isnan(sm[i - 1]) && !isnan(sm[i])) spr.drawWideLine(sx.xc(i - 1), py(sm[i - 1]), sx.xc(i), py(sm[i]), 1.25f, col);
-  if (a.count && !isnan(sm[a.count - 1])) {
-    int ey = py(sm[a.count - 1]);
-    spr.fillSmoothCircle(x + w - 5, ey, 7, under);
-    spr.fillSmoothCircle(x + w - 5, ey, 5, col);
-  }
+    if (!isnan(sm[i - 1]) && !isnan(sm[i])) spr.drawWideLine(sx.xc(i - 1), py(sm[i - 1]), sx.xc(i), py(sm[i]), 1.0f, col);
+  if (a.count && !isnan(sm[a.count - 1])) spr.fillSmoothCircle(x + w - 4, py(sm[a.count - 1]), 4, col);
   return {vlo, vhi};
 }
 
@@ -458,44 +637,51 @@ static uint32_t statusColor(const char* st) {
 }
 
 // ---------- layout ----------
-// Every screen but Spotify and the full-screen camera has a 56 px status bar; Server Stats adds a 64 px tab strip
-// along the bottom. Cards sit on a 16 px margin and gap.
-constexpr int M = 16, GAP = 16, SB_H = 56, TOP = 64, BOTTOM = H - 16, BODY_W = W - 2 * M;
-constexpr int TAB_H = 64, TAB_Y = H - TAB_H, STATS_BOTTOM = TAB_Y - 12;
+// Every screen but the full-screen camera has a 44 px status line; apps with tabs add a 64 px dock along the bottom.
+// Modules sit on a 16 px margin and gap.
+constexpr int M = 16, GAP = 16, SB_H = 44, TOP = 52, BOTTOM = H - 16, BODY_W = W - 2 * M;
+constexpr int TAB_H = 64, TAB_Y = H - TAB_H, STATS_BOTTOM = TAB_Y - 14;
 
-static void card(int x, int y, int w, int h) { spr.fillSmoothRoundRect(x, y, w, h, 20, C_CARD); }
+
+
+// A module: flat, a hairline border, small radius.
+static void card(int x, int y, int w, int h) {
+  spr.fillSmoothRoundRect(x, y, w, h, 10, C_LINE);
+  spr.fillSmoothRoundRect(x + 1, y + 1, w - 2, h - 2, 9, C_CARD);
+}
+
+// A row of LED-style segments, the first frac of them lit: the instrument look's bar. pitch: segment + 3 px gap.
+static void meter(int x, int y, int w, int h, float frac, uint32_t col, int pitch = 12) {
+  const int n = std::max(1, (w + 3) / pitch), lit = isnan(frac) ? 0 : int(lroundf(clampf(frac, 0, 1) * n));
+  for (int i = 0; i < n; i++) {
+    const int x0 = x + (w + 3) * i / n, x1 = x + (w + 3) * (i + 1) / n - 3;
+    spr.fillRect(x0, y, x1 - x0, h, i < lit ? col : C_TRACK);
+  }
+}
+
+// A status light: green LED with a faint glow.
+static void led(int x, int y, uint32_t col) {
+  spr.fillSmoothCircle(x, y, 7, mix(col, C_BG, 0.18f));
+  spr.fillSmoothCircle(x, y, 4, col);
+}
+
+// Labels in the instrument look are upper case (ASCII only: UTF-8 bytes pass through).
+static const char* upcase(char* buf, size_t n, const char* s) {
+  size_t i = 0;
+  for (; s[i] && i + 1 < n; i++) buf[i] = char(toupper(uint8_t(s[i])));
+  buf[i] = 0;
+  return buf;
+}
+static int label(int x, int y, const char* s, uint32_t col, textdatum_t d = middle_left) {  // returns its width
+  char buf[96];
+  text(x, y, upcase(buf, sizeof buf, s), F_LABEL, col, d);
+  return spr.textWidth(buf);
+}
 static uint32_t field() { return mix(C_TRACK, C_CARD, 0.55f); }  // controls on a card: steppers, segments, chips
 
-// Background: the screen's accent faintly at the top, fading into the base colour by 60% of the height. bgAt gives
-// the colour behind any row, for rounding corners over it.
-static bool sizeSprite(LGFX_Sprite& s, int w, int h);
-
-// A full-screen vertical gradient from c0 at the top to c1 at `span` of the height, dithered, and kept in `cache`
-// until its colours change: dithering every pixel takes a moment, copying the cache doesn't.
-struct Gradient { LGFX_Sprite sprite; uint32_t c0 = 1, c1 = 1; float span = 0; };
-static void gradient(Gradient& g, uint32_t c0, uint32_t c1, float span) {
-  auto at = [&](int y) { return mix(c1, c0, clampf(y / (H * span), 0, 1)); };
-  if (g.c0 != c0 || g.c1 != c1 || g.span != span || g.sprite.width() != W) {
-    if (!sizeSprite(g.sprite, W, H)) {  // no room for the cache: plain rows
-      for (int y = 0; y < H; y++) spr.drawFastHLine(0, y, W, at(y));
-      return;
-    }
-    for (int y = 0; y < H; y++) {
-      const uint32_t c = at(y);
-      for (int x = 0; x < W; x++) g.sprite.drawPixel(x, y, dither(c, x, y));
-    }
-    g.c0 = c0; g.c1 = c1; g.span = span;
-  }
-  g.sprite.pushSprite(&spr, 0, 0);
-}
-
-static uint32_t bgTop = 0;
-static uint32_t bgAt(int y) { return mix(C_BG, bgTop, clampf(y / (H * 0.6f), 0, 1)); }
-static void background(uint32_t accent, float strength = 0.10f) {
-  static Gradient g;
-  bgTop = mix(accent, C_BG, strength);
-  gradient(g, bgTop, C_BG, 0.6f);
-}
+// Background: flat black (the instrument look has no pictures). bgAt: the colour behind any row, for rounding corners.
+static uint32_t bgAt(int) { return C_BG; }
+static void background(uint32_t = 0, float = 0, const char* = nullptr, const char* = nullptr) { spr.fillScreen(C_BG); }
 
 // A solid rounded badge, dark text on its colour (a disk temperature, "latest"); rx = its right edge.
 static int pill(int rx, int cy, const char* s, uint32_t col) {
@@ -528,125 +714,157 @@ static const char* fmtClock(char* buf, size_t n, const tm* t) {
 // uiDraw.
 static char offTxt[5][48];
 
-// The status bar, 56 px: the app's icon (or a back arrow) and title, then a subtitle after an optional dot; date and
-// clock at the right, and the settings gear at the far right when `gear`. Offline, the subtitle becomes `offline`
-// after a red dot; without Wi-Fi, "Wi-Fi connecting..." after an amber one. back: the left 260 px is a back button.
+// The status line, 44 px, in letter-spaced mono: an orange dot (or a back chevron) and TITLE / SUB at the left; at
+// the right the live state (subDot: a status light before it), the Wi-Fi bars, the clock and, with `withGear`, the
+// app's own settings. Offline, the state becomes `offline` after a red light; without Wi-Fi, CONNECTING in amber.
+// back: the left 260 px is a back button.
 static void statusBar(const tm* t, bool wifi, const char* icon, uint32_t accent, const char* title, const char* sub,
                       uint32_t subDot = 0, bool online = true, const char* offline = "OFFLINE", bool back = false,
-                      bool withGear = false) {
-  int rx = W - 20;
+                      bool withGear = false, const char* gearIcon = ICON_TUNE) {
+  (void)icon; (void)accent;
+  const int cy = SB_H / 2;
+  int rx = W - 16;
   if (withGear) {
-    gear(rx - 14, SB_H / 2, C_MUTED);
-    hit(rx - 40, 0, 60, SB_H, ACT_SETTINGS, 0);
-    rx -= 50;
+    text(rx - 20, cy, gearIcon, I_S, C_TEXT, middle_center);
+    hit(rx - 56, 0, 72, SB_H + 8, ACT_SETTINGS, 0);
+    rx -= 54;
   }
   if (t) {
-    char buf[32];
-    if (const char* ampm = fmtClock(buf, sizeof buf, t)) {
-      text(rx, 38, ampm, F_SMALL, C_MUTED, baseline_right);
-      rx -= spr.textWidth(ampm) + 5;
-    }
-    text(rx, 38, buf, F_CLOCK, C_TEXT, baseline_right);
-    rx -= spr.textWidth(buf) + 18;
-    strftime(buf, sizeof buf, "%a %b %d", t);
-    text(rx, 38, buf, F_BODY, C_MUTED, baseline_right);
-    rx -= spr.textWidth(buf) + 24;
+    char buf[16];
+    const char* ampm = fmtClock(buf, sizeof buf, t);
+    if (ampm) rx -= label(rx, cy, ampm, C_MUTED, middle_right) + 6;
+    rx -= label(rx, cy, buf, C_TEXT, middle_right) + 14;
+  }
+  for (int i = 0; i < 4; i++) {  // Wi-Fi bars
+    const int bh = 5 + i * 3;
+    spr.fillRect(rx - 18 + i * 5, cy + 7 - bh, 3, bh, wifi ? C_TEXT : C_DIM);
+  }
+  rx -= 32;
+  const char* st = !wifi ? "Connecting" : !online ? offline : subDot ? sub : nullptr;
+  const uint32_t sc = !wifi ? C_AMBER : !online ? C_RED : subDot;
+  if (st && *st) {
+    char buf[96];
+    upcase(buf, sizeof buf, st);
+    spr.setFont(F_LABEL);
+    const int maxW = std::max(0, rx - W / 2), sw = std::min(int(spr.textWidth(buf)), maxW);
+    textFit(rx, cy, buf, maxW, F_LABEL, online && wifi ? C_MUTED : C_TEXT, middle_right);
+    led(rx - sw - 12, cy, sc);
+    rx -= sw + 30;
   }
   int x = 20;
   if (back) {
-    text(x + 12, SB_H / 2, ICON_ARROW_BACK_IOS_NEW, I_S, C_TEXT, middle_center);
+    spr.drawWideLine(x + 7, cy - 6, x + 1, cy, 1.2f, C_TEXT);
+    spr.drawWideLine(x + 1, cy, x + 7, cy + 6, 1.2f, C_TEXT);
     hit(0, 0, 260, SB_H, ACT_SET, 0 /* OP_BACK */);
+    x += 18;
   } else {
-    text(x + 14, SB_H / 2, icon, I_S, accent, middle_center);
+    spr.fillSmoothCircle(x + 3, cy, 3, C_CYAN);
+    x += 16;
   }
-  x += 40;
-  textFit(x, SB_H / 2, title, rx - x, F_TITLE, C_TEXT, middle_left);
-  x += spr.textWidth(title) + 14;
-  const char* s = !wifi ? "Wi-Fi connecting..." : online ? sub : offline;
-  const uint32_t dc = !wifi ? C_AMBER : online ? subDot : C_RED;
-  if (!s || !*s || rx - x < 60) return;
-  if (dc) { dot(x + 4, SB_H / 2, dc); x += 16; }
-  textFit(x, SB_H / 2, s, rx - x, F_BODY, online && wifi ? C_MUTED : C_TEXT, middle_left);
+  char buf[96];
+  upcase(buf, sizeof buf, title);
+  textFit(x, cy, buf, rx - x, F_LABEL, C_TEXT, middle_left);
+  x += spr.textWidth(buf);
+  if (sub && *sub && !subDot && rx - x > 60) {
+    char line[100];
+    snprintf(line, sizeof line, " / %s", upcase(buf, sizeof buf, sub));
+    textFit(x, cy, line, rx - x, F_LABEL, C_MUTED, middle_left);
+  }
 }
 
-// Server Stats' tab strip: a tab per page, the current one in the accent with a bar along its top.
+// The dock along the bottom: the Home button, then a pill per tab, the current one lit with an orange dot.
+static void dock(const char* const* labels, int n, int sel, Act act) {
+  spr.fillRect(0, TAB_Y, W, TAB_H, C_BG);
+  spr.drawFastHLine(0, TAB_Y, W, C_LINE);
+  const int cy = TAB_Y + TAB_H / 2, hx = M + 24;
+  spr.fillSmoothCircle(hx, cy, 24, C_BLUE);
+  for (int k = 0; k < 4; k++)
+    spr.fillSmoothRoundRect(hx - 9 + k % 2 * 11, cy - 9 + k / 2 * 11, 7, 7, 2, k == 3 ? C_CYAN : C_TEXT);
+  hit(0, TAB_Y, hx + 30, TAB_H, ACT_HOME, 0);
+  int x = hx + 40;
+  char buf[32];
+  for (int i = 0; i < n; i++) {
+    upcase(buf, sizeof buf, labels[i]);
+    spr.setFont(F_LABEL);
+    const bool on = i == sel;
+    const int w = spr.textWidth(buf) + 36 + (on ? 14 : 0);
+    if (on) {
+      spr.fillSmoothRoundRect(x, cy - 24, w, 48, 24, C_BLUE);
+      spr.fillSmoothCircle(x + 21, cy, 3, C_CYAN);
+    }
+    text(x + 18 + (on ? 14 : 0), cy, buf, F_LABEL, on ? C_TEXT : C_MUTED, middle_left);
+    hit(x - 4, TAB_Y, w + 8, TAB_H, act, i);
+    x += w + 8;
+  }
+}
+
+// Server Stats' tabs, in the dock.
 static void tabStrip(Page pg) {
-  static const struct { const char* icon; const char* label; } tabs[PAGE_COUNT] = {
-      {ICON_DESKTOP_WINDOWS_FILL, "Desktop"}, {ICON_DNS_FILL, "NAS"}, {ICON_HARD_DRIVE_FILL, "Storage"},
-      {ICON_DEPLOYED_CODE_FILL, "Docker"}, {ICON_PRINT_FILL, "Printer"}};
-  spr.fillRect(0, TAB_Y, W, TAB_H, mix(C_BG, 0x000000, 0.65f));
-  for (int i = 0; i < PAGE_COUNT; i++) {
-    const int x0 = W * i / PAGE_COUNT, tw = W / PAGE_COUNT;
-    const uint32_t c = i == pg ? C_CYAN : mix(C_MUTED, C_DIM, 0.5f);
-    if (i == pg) spr.fillRect(x0, TAB_Y, tw, 3, C_CYAN);
-    spr.setFont(F_BODYB);
-    const int lw = spr.textWidth(tabs[i].label), sx = x0 + (tw - 38 - lw) / 2;
-    text(sx + 14, TAB_Y + TAB_H / 2 + 1, tabs[i].icon, I_S, c, middle_center);
-    text(sx + 38, TAB_Y + TAB_H / 2 + 1, tabs[i].label, F_BODYB, c, middle_left);
-    hit(x0, TAB_Y, tw, TAB_H, ACT_PAGE, i);
-  }
+  static const char* const tabs[] = {"Desktop", "NAS", "Storage", "Docker"};
+  dock(tabs, STATS_PAGES, pg, ACT_PAGE);
 }
 
-// A value for a hero card: number and unit apart, a caption, and the dot beside the caption (severity, or the series'
-// colour). id: the detail view a tap opens; 255 = none.
-struct Val { char num[12]; const char* unit; const char* caption; uint32_t dot; uint8_t id; };
+// A value for a hero card: number and unit apart, a caption, and its severity colour (series colour = normal). f: how
+// full its meter is, 0-1 (NAN: no meter). id: the detail view a tap opens; 255 = none.
+struct Val { char num[12]; const char* unit; const char* caption; uint32_t dot; uint8_t id; float f = NAN; };
 static Val val(float v, const char* unit, const char* caption, uint32_t dotCol, uint8_t id) {
-  Val r{{}, unit, caption, dotCol, id};
+  Val r{{}, unit, caption, dotCol, id, !strcmp(unit, "%") ? v / 100 : NAN};
   if (isnan(v)) snprintf(r.num, sizeof r.num, "--");
   else snprintf(r.num, sizeof r.num, "%.0f", v);
   return r;
 }
 struct Lane { const Hist* h; uint32_t col; float lo, hi; bool zoom, sqrtY; };
 
-// A hero card: icon, name and a note at the top; two values at 50 px; a lane for each below (the first taller).
-// Each value and its lane open that value's detail view.
+// A hero module: NAME and a note on the header line; two readings in big mono under their captions (the second in
+// grey), the first one's meter, then a lane for each (the first taller). Each reading and its lane open its detail.
 static void heroCard(int x, int y, int w, int h, const char* icon, uint32_t col, const char* name, const char* note,
                      const Val& a, const Val& b, const Lane& la, const Lane& lb) {
+  (void)icon; (void)col;
   card(x, y, w, h);
-  text(x + 36, y + 34, icon, I_S, col, middle_center);
-  text(x + 60, y + 34, name, F_TITLE, C_TEXT, middle_left);
-  if (note) text(x + w - 22, y + 34, note, F_BODY, C_MUTED, middle_right);
+  label(x + 18, y + 24, name, C_TEXT);
+  if (note) label(x + w - 18, y + 24, note, C_MUTED, middle_right);
   auto width = [&](const Val* v, const lgfx::IFont* nf, const lgfx::IFont* uf) {
     spr.setFont(nf);
     int nw = int(spr.textWidth(v->num));
     spr.setFont(uf);
     return strcmp(v->num, "--") ? nw + int(spr.textWidth(v->unit)) + 4 : nw;
   };
-  const bool fit = 22 + std::max(width(&a, F_HUGE, F_TITLE) + 40, 150) + width(&b, F_HUGE, F_TITLE) <= w - 22;
-  const lgfx::IFont *nf = fit ? F_HUGE : F_BIG, *uf = fit ? F_TITLE : F_BODY;
-  int vx = x + 22;
+  const bool fit = 18 + width(&a, F_NUM, F_MONOM) + 36 + width(&b, F_NUM, F_MONOM) <= w - 18;
+  const lgfx::IFont *nf = fit ? F_NUM : F_MONOL, *uf = fit ? F_MONOM : F_MONO;
+  int vx = x + 18;
+  const int vy = y + 92;  // the numbers' baseline area: captions above, meter below
   for (const Val* v : {&a, &b}) {
-    const bool none = !strcmp(v->num, "--");
-    text(vx, y + 64 + (fit ? 0 : 10), v->num, nf, none ? C_DIM : C_TEXT);
+    const bool none = !strcmp(v->num, "--"), warn = v->dot == C_AMBER || v->dot == C_RED;
+    label(vx, y + 52, v->caption, C_MUTED);
+    text(vx, vy + (fit ? 30 : 16), v->num, nf, none ? C_DIM : warn ? v->dot : v == &a ? C_TEXT : C_MUTED, baseline_left);
     int nw = spr.textWidth(v->num);
-    if (!none) text(vx + nw + 4, y + 64 + (fit ? 14 : 22), v->unit, uf, C_MUTED);
+    if (!none) text(vx + nw + 4, vy + (fit ? 30 : 16), v->unit, uf, C_MUTED, baseline_left);
     nw = width(v, nf, uf);
-    dot(vx + 4, y + 132, v->dot);
-    text(vx + 16, y + 132, v->caption, F_SMALL, C_MUTED, middle_left);
-    if (v->id != 255) hit(vx - 10, y + 56, std::max(nw, 120) + 20, 90, ACT_GAUGE, v->id);
-    vx += std::max(nw + (fit ? 40 : 24), fit ? 150 : 100);
+    if (v->id != 255) hit(vx - 10, y + 40, std::max(nw, 120) + 20, 96, ACT_GAUGE, v->id);
+    vx += nw + (fit ? 36 : 24);
   }
-  const int ly = y + 156, avail = y + h - 20 - ly, h1 = avail * 6 / 10 - 5, h2 = avail - h1 - 10, lw = w - 44;
-  chart(x + 22, ly, lw, h1, *la.h, la.col, la.lo, la.hi, la.zoom, la.sqrtY);
-  chart(x + 22, ly + h1 + 10, lw, h2, *lb.h, lb.col, lb.lo, lb.hi, lb.zoom, lb.sqrtY);
+  int ly = y + 136;
+  if (!isnan(a.f)) { meter(x + 18, ly, w - 36, 14, a.f, sev(a.f * 100, 80, 95, C_CYAN)); ly += 30; }
+  const int avail = y + h - 18 - ly, h1 = avail * 6 / 10 - 5, h2 = avail - h1 - 10, lw = w - 36;
+  chart(x + 18, ly, lw, h1, shown(*la.h), la.col, la.lo, la.hi, la.zoom, la.sqrtY);
+  chart(x + 18, ly + h1 + 10, lw, h2, shown(*lb.h), lb.col, lb.lo, lb.hi, lb.zoom, lb.sqrtY);
   if (a.id != 255) hit(x, ly - 4, w, h1 + 9, ACT_GAUGE, a.id);
   if (b.id != 255) hit(x, ly + h1 + 5, w, h2 + 10, ACT_GAUGE, b.id);
 }
 
-// A slim card with a bar: icon, name, the bar, the percentage (and a chevron when it opens a page).
+// A slim module with a meter: NAME, the meter, the percentage (and a chevron when it opens a page).
 static void barCard(int x, int y, int w, int h, const char* icon, uint32_t col, const char* name, float pct, float warn,
                     float crit, uint8_t id, bool chevron = false) {
+  (void)icon;
   card(x, y, w, h);
   const int cy = y + h / 2;
-  text(x + 36, cy, icon, I_S, col, middle_center);
-  text(x + 60, cy, name, F_BODYB, C_TEXT, middle_left);
+  label(x + 18, cy, name, C_TEXT);
   char buf[8] = "--";
   if (!isnan(pct)) snprintf(buf, sizeof buf, "%.0f%%", pct);
-  const int rx = x + w - 22 - (chevron ? 34 : 0), bx = x + 60 + 100, bw = rx - 78 - bx;
-  text(rx, cy, buf, F_STAT, isnan(pct) ? C_DIM : C_TEXT, middle_right);
-  spr.fillSmoothRoundRect(bx, cy - 6, bw, 12, 6, C_TRACK);
-  if (pct > 0) spr.fillSmoothRoundRect(bx, cy - 6, std::max(12, int(bw * clampf(pct, 0, 100) / 100)), 12, 6, sev(pct, warn, crit, col));
-  if (chevron) text(x + w - 30, cy, ICON_CHEVRON_RIGHT, I_S, C_DIM, middle_center);
+  const int rx = x + w - 18 - (chevron ? 30 : 0), bx = x + 110, bw = rx - 80 - bx;
+  text(rx, cy, buf, F_MONOM, isnan(pct) ? C_DIM : C_TEXT, middle_right);
+  meter(bx, cy - 7, bw, 14, pct / 100, sev(pct, warn, crit, col == C_VIOLET ? C_TEXT : col));
+  if (chevron) text(x + w - 26, cy, ICON_CHEVRON_RIGHT, I_S, C_DIM, middle_center);
   hit(x, y, w, h, ACT_GAUGE, id);
 }
 
@@ -655,7 +873,7 @@ static void drawPcPage(const Data& d, bool on) {
   float cpu = on ? d.pcCpu : NAN, cpuT = on ? d.pcCpuT : NAN, gpu = on ? d.pcGpu : NAN,
         gpuT = on ? d.pcGpuT : NAN, ram = on ? d.pcRam : NAN;
   char note[24];
-  snprintf(note, sizeof note, "last %d min", settings.graphMin);
+  windowText(note, sizeof note, "last %s");
   const int cw = (BODY_W - GAP) / 2, ch = 384;
   heroCard(M, TOP, cw, ch, ICON_DEVELOPER_BOARD_FILL, C_CYAN, "CPU", note,
            val(cpu, "%", "LOAD", sev(cpu, 80, 95, C_GREEN), G_PC_CPU),
@@ -701,7 +919,7 @@ static void drawNasPage(const Data& d, bool on, bool unraidOn) {
   // square-root axis so normal traffic stays visible next to that peak.
   heroCard(M + 2 * (cw + GAP), TOP, cw, ch, ICON_SWAP_VERT_FILL, C_CYAN, "Network", nullptr,
            rateVal(on ? d.nasRx : NAN, "DOWN", C_CYAN), rateVal(on ? d.nasTx : NAN, "UP", C_PINK),
-           {&hRx, C_CYAN, 0, fmaxf(hRx.max(), 1e6f), false, true}, {&hTx, C_PINK, 0, fmaxf(hTx.max(), 1e6f), false, true});
+           {&hRx, C_CYAN, 0, fmaxf(shown(hRx).max(), 1e6f), false, true}, {&hTx, C_PINK, 0, fmaxf(shown(hTx).max(), 1e6f), false, true});
   const int by = TOP + ch + 12, bw = (BODY_W - GAP) / 2;
   barCard(M, by, bw, STATS_BOTTOM - by, ICON_MEMORY_ALT_FILL, C_VIOLET, "Memory", ram, 85, 95, G_NAS_RAM);
   barCard(M + bw + GAP, by, bw, STATS_BOTTOM - by, ICON_HARD_DRIVE_FILL, C_TEAL, "Array", arrayPct(d, unraidOn), 85, 95,
@@ -713,93 +931,150 @@ static void drawStoragePage(const Data& d, bool unraidOn) {
   const int sh = 120;
   card(M, TOP, BODY_W, sh);
   if (!d.nDisks) {
-    text(M + 24, TOP + 24, *UNRAID_API_KEY ? "Waiting for Unraid API..." : "Set UNRAID_API_KEY in config.h", F_STAT, C_DIM);
+    text(M + 20, TOP + 40, *UNRAID_API_KEY ? "Waiting for Unraid API..." : "Set UNRAID_API_KEY in config.h", F_STAT, C_DIM);
     return;
   }
   char buf[48];
-  snprintf(buf, sizeof buf, "%.1f TB", d.arrayFreeKB / 1e9);
-  text(M + 24, TOP + 18, buf, F_HUGE, unraidOn ? C_TEXT : C_MUTED);
-  int fx = M + 24 + spr.textWidth(buf) + 12;
-  snprintf(buf, sizeof buf, "free of %.1f TB", d.arraySizeKB / 1e9);
-  text(fx, TOP + 36, buf, F_STAT, C_MUTED);
   int asleep = 0, data = 0;
   for (int i = 0; i < d.nDisks; i++) {
     asleep += isnan(d.disks[i].temp) || d.disks[i].temp <= 0;
     data += strncmp(d.disks[i].name, "cache", 5) != 0;
   }
-  snprintf(buf, sizeof buf, "%d data  /  %d cache  /  %d asleep", data, d.nDisks - data, asleep);
-  text(M + BODY_W - 24, TOP + 40, buf, F_BODY, C_MUTED, top_right);
+  label(M + 20, TOP + 24, "Free", C_MUTED);
+  snprintf(buf, sizeof buf, "%d data / %d cache / %d asleep", data, d.nDisks - data, asleep);
+  label(M + BODY_W - 20, TOP + 24, buf, C_MUTED, middle_right);
+  snprintf(buf, sizeof buf, "%.1f", d.arrayFreeKB / 1e9);
+  text(M + 20, TOP + 76, buf, F_MONOL, unraidOn ? C_TEXT : C_MUTED, baseline_left);
+  int fx = M + 20 + spr.textWidth(buf) + 6;
+  snprintf(buf, sizeof buf, "TB of %.1f TB", d.arraySizeKB / 1e9);
+  text(fx, TOP + 76, buf, F_MONO, C_MUTED, baseline_left);
   float total = 0;
   for (int i = 0; i < d.nDisks; i++) total += d.disks[i].sizeTB;
-  int sx = M + 24;
-  const int sw = BODY_W - 48 - 4 * (d.nDisks - 1);
-  for (int i = 0; i < d.nDisks; i++) {  // the bar: one segment per disk, as wide as its share of the capacity
+  int sx = M + 20;
+  const int sw = BODY_W - 40 - 8 * (d.nDisks - 1);
+  for (int i = 0; i < d.nDisks; i++) {  // a meter per disk, as wide as its share of the capacity
     const Disk& k = d.disks[i];
-    int w = i == d.nDisks - 1 ? M + 24 + BODY_W - 48 - sx : std::max(8, int(sw * k.sizeTB / total));
-    spr.fillRoundRect(sx, TOP + 88, w, 14, 4, C_TRACK);
-    spr.fillRoundRect(sx, TOP + 88, std::max(4, int(w * clampf(k.pct, 0, 100) / 100)), 14, 4, sev(k.pct, 85, 95, C_TEAL));
-    sx += w + 4;
+    int w = i == d.nDisks - 1 ? M + 20 + BODY_W - 40 - sx : std::max(12, int(sw * k.sizeTB / total));
+    meter(sx, TOP + 92, w, 14, k.pct / 100, sev(k.pct, 85, 95, C_TEXT), 8);
+    sx += w + 8;
   }
 
-  const int gy = TOP + sh + GAP, rows = (d.nDisks + 3) / 4, gap = rows > 2 ? 10 : GAP;
+  const int gy = TOP + sh + 12, rows = (d.nDisks + 3) / 4, gap = 12;
   const int th = (STATS_BOTTOM - gy - (rows - 1) * gap) / rows;
   const bool roomy = th >= 130;
   for (int i = 0; i < d.nDisks; i++) {
     const Disk& k = d.disks[i];
     const int row = i / 4, inRow = std::min(4, d.nDisks - row * 4), col = i % 4;
-    const int tw = (BODY_W - (inRow - 1) * GAP) / inRow, x = M + col * (tw + GAP), y = gy + row * (th + gap);
+    const int tw = (BODY_W - (inRow - 1) * 12) / inRow, x = M + col * (tw + 12), y = gy + row * (th + gap);
     card(x, y, tw, th);
     hit(x, y, tw, th, ACT_DISK, i, k.name);
-    text(x + 20, y + 18, k.name, F_TITLE, C_TEXT);
-    int nx = x + 20 + spr.textWidth(k.name) + 8;
+    const int nw = label(x + 18, y + 24, k.name, C_TEXT);
     snprintf(buf, sizeof buf, "%.0f TB", k.sizeTB);
-    text(nx, y + 24, buf, F_BODY, C_MUTED);
-    bool spun = isnan(k.temp) || k.temp <= 0;
-    if (spun) {  // a dark pill with a moon: asleep is normal, not a status colour (narrow tiles: just the moon)
-      spr.setFont(F_SMALL);
-      const bool word = tw >= 280;
-      const int pw = word ? spr.textWidth("asleep") + 42 : 32, px = x + tw - 18 - pw, py = y + 30;
-      spr.fillSmoothRoundRect(px, py - 12, pw, 24, 12, field());
-      text(px + 16, py, ICON_BEDTIME_FILL, I_XS, C_MUTED, middle_center);
-      if (word) text(px + 28, py, "asleep", F_SMALL, C_MUTED, middle_left);
+    label(x + 18 + nw + 10, y + 24, buf, C_MUTED);
+    const bool spun = isnan(k.temp) || k.temp <= 0, ssd = !strncmp(k.name, "cache", 5);  // NVMe/SSD pools run warmer
+    if (spun) {
+      label(x + tw - 18, y + 24, tw >= 280 ? "Asleep" : "Zz", C_DIM, middle_right);
     } else {
-      snprintf(buf, sizeof buf, "%.0f" DEGC, k.temp);
-      bool ssd = !strncmp(k.name, "cache", 5);  // NVMe/SSD pools run warmer than spinning disks
-      pill(x + tw - 18, y + 30, buf, ssd ? sev(k.temp, 60, 70, C_GREEN) : sev(k.temp, 45, 52, C_GREEN));
+      snprintf(buf, sizeof buf, "%.0f" DEG, k.temp);
+      const uint32_t tc = ssd ? sev(k.temp, 60, 70, C_MUTED) : sev(k.temp, 45, 52, C_MUTED);
+      label(x + tw - 18, y + 24, buf, tc, middle_right);
     }
-    snprintf(buf, sizeof buf, "%.0f%%", k.pct);
-    const int by = y + th - (roomy ? 44 : 22);
-    text(x + 20, by - 8, buf, roomy ? F_BIG : F_TITLE, C_TEXT, bottom_left);
-    spr.fillSmoothRoundRect(x + 20, by, tw - 40, 10, 5, C_TRACK);
-    spr.fillSmoothRoundRect(x + 20, by, std::max(10, int((tw - 40) * clampf(k.pct, 0, 100) / 100)), 10, 5, sev(k.pct, 85, 95, C_TEAL));
+    snprintf(buf, sizeof buf, "%.0f", k.pct);
+    const int by = y + th - (roomy ? 44 : 24);
+    text(x + 18, by - 12, buf, roomy ? F_MONOL : F_MONOM, C_TEXT, baseline_left);
+    text(x + 18 + spr.textWidth(buf) + 3, by - 12, "%", F_MONO, C_MUTED, baseline_left);
+    meter(x + 18, by, tw - 36, 12, k.pct / 100, sev(k.pct, 85, 95, C_TEXT), 10);
     if (roomy) {
       float freeTB = k.sizeTB * (100 - k.pct) / 100;
       snprintf(buf, sizeof buf, freeTB < 1 ? "%.0f GB free" : "%.1f TB free", freeTB < 1 ? freeTB * 1000 : freeTB);
-      text(x + 20, by + 18, buf, F_SMALL, C_MUTED);
+      label(x + 18, by + 28, buf, C_MUTED);
     }
   }
 }
 
 // The NAS's containers, running first: status dot, name, uptime (or a status that isn't "running", in its colour),
 // then CPU and memory bars with values. Bars are scaled to the busiest container, since most idle near 0%.
+// Icons from the card: <card>/icons/<folder>/<name>.png (any size; fitted, on the card colour), for containers
+// (docker/<container name>). Each is looked up once (and again when its size or
+// the theme changes); a missing file just means no icon.
+static const char* cardDir = nullptr;
+void uiSetCardDir(const char* dir) { cardDir = dir; }
+static bool readFile(const char* path, std::vector<uint8_t>& out, size_t max);
+static const Icon* cardIcon(const char* folder, const char* key, int size) {
+  struct Entry { char name[48]; Icon* s; int size; };
+  static Entry cache[MAX_CTR + 40];
+  if (!cardDir || size < 8) return nullptr;
+  char name[48];
+  snprintf(name, sizeof name, "%s/%s", folder, key);
+  Entry* e = nullptr;
+  for (Entry& c : cache) if ((!strcmp(c.name, name) && c.size == size) || (!e && !c.name[0])) e = &c;
+  if (!e) return nullptr;  // ponytail: a fixed table; past it, new names get no icon until a reboot
+  if (!strcmp(e->name, name) && e->size == size) return e->s;
+  snprintf(e->name, sizeof e->name, "%s", name);
+  e->size = size;
+  char path[160];
+  snprintf(path, sizeof path, "%s/icons/%s.png", cardDir, name);
+  std::vector<uint8_t> png;
+  if (!readFile(path, png, 512 * 1024)) return nullptr;
+  // Drawn once on black and once on white: the difference is the alpha, so it blends onto anything (glass included).
+  LGFX_Sprite on[2];
+  std::vector<uint8_t> row[2];
+  for (int k = 0; k < 2; k++) {
+    on[k].setPsram(true);
+    on[k].setColorDepth(24);
+    if (!on[k].createSprite(size, size)) return nullptr;
+    on[k].fillSprite(k ? 0xFFFFFFu : 0x000000u);
+    if (!on[k].drawPng(png.data(), png.size(), 0, 0, size, size, 0, 0, 0, 0, lgfx::middle_center)) return nullptr;
+    row[k].resize(size * 3);
+  }
+  auto* ic = new Icon{size, {}};
+  // ponytail: at least 4.4 KB, so malloc puts even a small icon in PSRAM rather than internal RAM
+  ic->argb.reserve(std::max(size * size, 1100));
+  ic->argb.resize(size * size);
+  uint32_t* px = ic->argb.data();
+  for (int y = 0; y < size; y++) {
+    for (int k = 0; k < 2; k++) on[k].readRectRGB(0, y, size, 1, row[k].data());
+    for (int x = 0; x < size; x++) {
+      const uint8_t *b = &row[0][x * 3], *w = &row[1][x * 3];
+      const int a = 255 - std::max(0, w[1] - b[1]);
+      uint32_t c = uint32_t(a) << 24;
+      for (int ch = 0; ch < 3; ch++) c |= uint32_t(a ? std::min(255, b[ch] * 255 / a) : 0) << (16 - 8 * ch);
+      px[y * size + x] = c;
+    }
+  }
+  return e->s = ic;
+}
+// Blended by hand: LovyanGFX's pushAlphaImage put it at half the position and size on a 16-bit sprite.
+static void drawIcon(const Icon* ic, int x, int y) {
+  for (int j = 0; j < ic->size; j++)
+    for (int i = 0; i < ic->size; i++) {
+      const uint32_t c = ic->argb[j * ic->size + i], a = c >> 24;
+      if (a == 255) spr.drawPixel(x + i, y + j, c & 0xFFFFFF);
+      else if (a) spr.drawPixel(x + i, y + j, mix(c & 0xFFFFFF, rgb888(spr.readPixel(x + i, y + j)), a / 255.0f));
+    }
+}
+
 static void drawDockerPage(const Data& d, bool on) {
   card(M, TOP, BODY_W, STATS_BOTTOM - TOP);
-  const int x0 = M + 24, right = M + BODY_W - 24;
-  const int cMem = right - 230, cCpu = cMem - 290, cUp = cCpu - 110, cName = x0 + 26;
-  const int hy = TOP + 26;
-  text(cName, hy, "NAME", F_SMALL, C_DIM, middle_left);
-  text(cUp, hy, "UP", F_SMALL, C_DIM, middle_left);
-  text(cCpu, hy, "CPU", F_SMALL, C_DIM, middle_left);
-  text(cMem, hy, "MEMORY", F_SMALL, C_DIM, middle_left);
+  const int x0 = M + 20, right = M + BODY_W - 20;
+  const int cMem = right - 230, cCpu = cMem - 290, cUp = cCpu - 120, cName = x0 + 26;
+  const int hy = TOP + 24;
+  label(cName, hy, "Name", C_MUTED);
+  label(cUp, hy, "Up", C_MUTED);
+  label(cCpu, hy, "CPU", C_MUTED);
+  label(cMem, hy, "Memory", C_MUTED);
   if (!d.nCtr) {
     text(cName, hy + 50, on ? "No containers. Mount /var/run/docker.sock in the Glances container."
                             : "Waiting for Glances...", F_BODY, C_DIM, middle_left);
     return;
   }
-  float cpuMax = 10, memMax = 256;  // floors, so a near-idle list doesn't show full bars
+  float cpuMax = 10, memMax = 256;  // floors, so a near-idle list doesn't show full meters
   for (int i = 0; i < d.nCtr; i++)
     if (statusColor(d.ctr[i].status) != C_DIM) { cpuMax = fmaxf(cpuMax, d.ctr[i].cpu); memMax = fmaxf(memMax, d.ctr[i].memMB); }
-  const int top = TOP + 44, rh = std::min(51, (STATS_BOTTOM - 8 - top) / d.nCtr);
+  const int top = TOP + 44, rh = std::min(51, (STATS_BOTTOM - 8 - top) / d.nCtr), isz = std::min(30, rh - 8);
+  bool icons = false;  // any icon: every name moves right, so they stay in line
+  for (int i = 0; i < d.nCtr; i++) icons |= cardIcon("docker", d.ctr[i].name, isz) != nullptr;
+  const int nameX = icons ? cName + isz + 12 : cName;
   int row = 0;
   for (int pass = 0; pass < 2; pass++)  // running, then stopped
     for (int i = 0; i < d.nCtr; i++) {
@@ -811,23 +1086,22 @@ static void drawDockerPage(const Data& d, bool on) {
       hit(M, ry, BODY_W, rh, ACT_CTR, i, c.name);
       row++;
       const bool live = on && sc != C_DIM;  // offline: the last known list, dimmed
-      spr.fillSmoothCircle(x0 + 6, cy, 6, on ? sc : C_DIM);
-      textFit(cName, cy, c.name, cUp - cName - 16, F_BODYB, live ? C_TEXT : C_MUTED, middle_left);
-      const bool normal = sc == C_GREEN;  // the dot carries running/healthy; any other status replaces the uptime
-      text(cUp, cy, normal ? c.uptime : c.status, F_SMALL, normal || !on || sc == C_DIM ? C_MUTED : sc, middle_left);
-      spr.fillSmoothRoundRect(cCpu, cy - 5, 190, 10, 5, C_TRACK);
-      spr.fillSmoothRoundRect(cMem, cy - 5, 130, 10, 5, C_TRACK);
-      if (sc == C_DIM) continue;  // stopped: no stats
+      if (on && sc != C_DIM) led(x0 + 6, cy, sc);
+      else spr.fillSmoothCircle(x0 + 6, cy, 4, C_DIM);
+      if (const Icon* ic = cardIcon("docker", c.name, isz)) drawIcon(ic, cName, cy - isz / 2);
+      textFit(nameX, cy, c.name, cUp - nameX - 16, F_BODYB, live ? C_TEXT : C_MUTED, middle_left);
+      const bool normal = sc == C_GREEN;  // the light carries running/healthy; any other status replaces the uptime
+      char buf[32];
+      textFit(cUp, cy, upcase(buf, sizeof buf, normal ? c.uptime : c.status), cCpu - cUp - 12, F_LABEL,
+              normal || !on || sc == C_DIM ? C_MUTED : sc, middle_left);
       const uint32_t ink = live ? C_TEXT : C_MUTED;
-      if (c.cpu > 0.05f)
-        spr.fillSmoothRoundRect(cCpu, cy - 5, std::max(10, int(190 * clampf(c.cpu / cpuMax, 0, 1))), 10, 5,
-                                live ? sev(c.cpu, 80, 95, C_CYAN) : C_DIM);
-      spr.fillSmoothRoundRect(cMem, cy - 5, std::max(10, int(130 * clampf(c.memMB / memMax, 0, 1))), 10, 5, live ? C_PINK : C_DIM);
-      char buf[16];
+      meter(cCpu, cy - 6, 190, 12, sc == C_DIM ? 0 : c.cpu / cpuMax, live ? sev(c.cpu, 80, 95, C_CYAN) : C_DIM, 10);
+      meter(cMem, cy - 6, 130, 12, sc == C_DIM ? 0 : c.memMB / memMax, live ? C_TEXT : C_DIM, 10);
+      if (sc == C_DIM) continue;  // stopped: no stats
       snprintf(buf, sizeof buf, "%.1f%%", c.cpu);
-      text(cCpu + 202, cy, buf, F_BODY, ink, middle_left);
+      text(cCpu + 202, cy, buf, F_MONO, ink, middle_left);
       fmtMem(buf, sizeof buf, c.memMB);
-      text(right, cy, buf, F_BODY, ink, middle_right);
+      text(right, cy, buf, F_MONO, ink, middle_right);
     }
 }
 
@@ -874,7 +1148,7 @@ static LGFX_Sprite camHalf;  // the latest frame at half size (640x360)
 static uint32_t camGen = 0;  // bumped per frame, so the cache knows to scale again
 
 bool uiCamWanted() {
-  return !home && app == FN_STATS && (detail == DET_CAMERA || (detail == DET_NONE && page == PAGE_PRINTER));
+  return !home && app == FN_PRINTER && (detail == DET_CAMERA || (detail == DET_NONE && prTab == PR_LIVE));
 }
 
 // A plain RGB565 sprite of w x h in PSRAM. Plain, not the panel's non-swapped format: the AA zoom mangles that one.
@@ -884,6 +1158,51 @@ static bool sizeSprite(LGFX_Sprite& s, int w, int h) {
   s.setPsram(true);
   s.setColorDepth(16);
   return s.createSprite(w, h);
+}
+
+// ---------- photo frame: <card>/photos/*.jpg while the screen would sleep ----------
+// The next photo by name after the last one shown (no list kept), fitted on black, with the time in a corner.
+// tools/photos.py resizes photos to the screen first; a big phone photo works too but takes seconds to decode.
+#include <dirent.h>
+bool uiPhoto(const tm* clock) {
+  static char last[64] = "";
+  if (!cardDir) return false;
+  char dir[160], path[240];
+  snprintf(dir, sizeof dir, "%s/photos", cardDir);
+  DIR* d = opendir(dir);
+  if (!d) return false;
+  char next[64] = "", first[64] = "";
+  while (dirent* e = readdir(d)) {
+    const char* n = e->d_name;
+    const size_t len = strlen(n);
+    if (len < 5 || len >= sizeof next || n[0] == '.' || (strcasecmp(n + len - 4, ".jpg") && strcasecmp(n + len - 5, ".jpeg"))) continue;
+    if (!*first || strcmp(n, first) < 0) snprintf(first, sizeof first, "%s", n);
+    if (strcmp(n, last) > 0 && (!*next || strcmp(n, next) < 0)) snprintf(next, sizeof next, "%s", n);
+  }
+  closedir(d);
+  if (!*next) memcpy(next, first, sizeof next);  // back to the start
+  if (!*next) return false;
+  snprintf(last, sizeof last, "%s", next);
+  snprintf(path, sizeof path, "%s/%s", dir, next);
+  std::vector<uint8_t> jpg;
+  if (!readFile(path, jpg, 16 * 1024 * 1024)) return false;
+  spr.fillScreen(0x000000u);
+  if (!spr.drawJpg(jpg.data(), jpg.size(), 0, 0, W, H, 0, 0, 0, 0, middle_center)) return false;
+  nHits = 0;  // nothing tappable: a tap only wakes the panel
+  if (clock) {  // the time, bottom right, on a soft shadow so it reads on any photo
+    char hm[16];
+    const char* ampm = fmtClock(hm, sizeof hm, clock);
+    spr.setFont(F_BODY);
+    const int x = W - 40 - (ampm ? spr.textWidth(ampm) + 10 : 0);
+    for (int dx = -2; dx <= 2; dx += 2)
+      for (int dy = -2; dy <= 2; dy += 2) {
+        text(x + dx, H - 36 + dy, hm, F_BIG, 0x000000u, bottom_right);
+        if (ampm) text(W - 40 + dx, H - 44 + dy, ampm, F_BODY, 0x000000u, bottom_right);
+      }
+    text(x, H - 36, hm, F_BIG, 0xFFFFFFu, bottom_right);
+    if (ampm) text(W - 40, H - 44, ampm, F_BODY, 0xFFFFFFu, bottom_right);
+  }
+  return true;
 }
 
 bool uiCamFrame(const LGFX_Sprite& half) {
@@ -913,19 +1232,34 @@ bool uiCamDecode(LGFX_Sprite& dst, const uint8_t* jpg, size_t len) {
   return dst.drawJpg(jpg, len, 0, 0, jw / 2, jh / 2, 0, 0, 0.5f, 0.5f);
 }
 
+static bool readFile(const char* path, std::vector<uint8_t>& out, size_t max) {
+  FILE* f = fopen(path, "rb");
+  if (!f) return false;
+  uint8_t chunk[4096];
+  for (size_t n; (n = fread(chunk, 1, sizeof chunk, f)) > 0 && out.size() < max;) out.insert(out.end(), chunk, chunk + n);
+  fclose(f);
+  return !out.empty();
+}
+
 // Paints `under` over a rectangle's corners outside radius r, so a square image sits like a card.
 // underBottom: another colour for the bottom corners (-1 = the same).
-static void roundCorners(int x, int y, int w, int h, int r, uint32_t under, int64_t underBottom = -1) {
+static void roundCorners(int x, int y, int w, int h, int r, uint32_t under, int64_t underBottom = -1, bool bottom = true) {
   for (int dy = 0; dy < r; dy++) {
     float fy = r - dy - 0.5f;
     int dx = r - int(sqrtf(r * r - fy * fy) + 0.5f);  // pixels outside the arc on this row
     if (dx <= 0) continue;
     for (int yy : {y + dy, y + h - 1 - dy}) {
+      if (!bottom && yy != y + dy) continue;
       uint32_t c = yy > y + dy && underBottom >= 0 ? uint32_t(underBottom) : under;
       spr.drawFastHLine(x, yy, dx, c);
       spr.drawFastHLine(x + w - dx, yy, dx, c);
     }
   }
+}
+
+// Rounds a picture's corners over whatever is behind the screen: the backdrop picture, or the gradient.
+static void cornersBg(int x, int y, int w, int h, int r) {
+  roundCorners(x, y, w, h, r, C_BG);
 }
 
 // The camera filling w x h (centre-cropped if the shape differs), with a red banner while the printer reports an
@@ -956,10 +1290,15 @@ static void camImage(const Printer& p, const Status& s, int x, int y, int w, int
   }
   cache.pushSprite(&spr, x, y);
   if (!full) {
-    roundCorners(x, y, w, h, 20, bgAt(y), bgAt(y + h));
-    chip(x + w - 14, y + 28, s.cam ? "LIVE" : "Not live", s.cam ? C_GREEN : C_AMBER);  // a stale frame isn't taken as live
-    spr.fillSmoothCircle(x + w - 34, y + h - 34, 20, C_BG);
-    text(x + w - 34, y + h - 34, ICON_OPEN_IN_FULL, I_S, C_TEXT, middle_center);
+    cornersBg(x, y, w, h, 10);
+    spr.setFont(F_LABEL);  // a stale frame isn't taken as live
+    const char* live = s.cam ? "CAM / LIVE" : "CAM / NOT LIVE";
+    const int cw = spr.textWidth(live) + 40;
+    spr.fillSmoothRoundRect(x + 12, y + 12, cw, 28, 6, C_BG);
+    led(x + 26, y + 26, s.cam ? C_RED : C_AMBER);
+    text(x + 38, y + 26, live, F_LABEL, C_TEXT, middle_left);
+    spr.fillSmoothCircle(x + w - 32, y + h - 32, 20, C_BG);
+    text(x + w - 32, y + h - 32, ICON_OPEN_IN_FULL, I_S, C_TEXT, middle_center);
   }
   if (s.printer && (p.err || !strcmp(p.state, "FAILED"))) {
     const int nStages = sizeof STAGES / sizeof *STAGES;
@@ -997,83 +1336,295 @@ static void prProgress(const Printer& p, const tm* clock, char* left, size_t nl,
   }
 }
 
-// ---- page: camera first, progress underneath, details in a column beside it ----
-constexpr int CAM_W = 624, CAM_H = CAM_W * 9 / 16;  // 16:9, like the camera
+// ---- print history: <card>/prints.csv, one line per finished or failed print (printer.cpp) ----
+// The printer app's History tab: the latest prints in a table, the totals and print hours per day over two weeks.
+static void drawPrints(const tm* clock) {
+  struct Row { long long start, end; bool ok; int layers; char name[48]; };
+  constexpr int SHOW = 8, DAYS = 14;
+  static Row rows[SHOW];  // newest last
+  static int nRows, total, failed;
+  static long long secs;
+  static float dayH[DAYS];  // hours printed per day, [DAYS - 1] = today (by when each print ended)
+  if (!printsRead) {
+    printsRead = true;
+    nRows = total = failed = 0;
+    secs = 0;
+    for (float& h : dayH) h = 0;
+    const time_t now = time(nullptr);
+    char path[160], line[160];
+    snprintf(path, sizeof path, "%s/prints.csv", cardDir);
+    if (FILE* f = fopen(path, "r")) {
+      while (fgets(line, sizeof line, f)) {
+        Row r{};
+        char result[12];
+        int name = 0;
+        if (sscanf(line, "%lld,%lld,%11[^,],%d,%n", &r.start, &r.end, result, &r.layers, &name) < 4 || !name) continue;
+        snprintf(r.name, sizeof r.name, "%s", line + name);
+        r.name[strcspn(r.name, "\r\n")] = 0;
+        r.ok = !strcmp(result, "FINISH");
+        total++;
+        failed += !r.ok;
+        secs += std::max(0LL, r.end - r.start);
+        const long long ago = (now - r.end) / 86400;
+        if (ago >= 0 && ago < DAYS) dayH[DAYS - 1 - ago] += std::max(0LL, r.end - r.start) / 3600.0f;
+        if (nRows == SHOW) memmove(rows, rows + 1, sizeof(Row) * (SHOW - 1));
+        rows[std::min(nRows++, SHOW - 1)] = r;
+      }
+      fclose(f);
+      nRows = std::min(nRows, SHOW);
+    }
+  }
+  char buf[64];
+  const int tw = 640, bodyH = STATS_BOTTOM - TOP;
+  card(M, TOP, tw, bodyH);
+  if (!total) {
+    text(M + tw / 2, TOP + bodyH / 2, "No prints recorded yet: each one is added when it ends.", F_BODY, C_DIM, middle_center);
+  } else {
+    const int x0 = M + 20, right = M + tw - 20, cName = x0 + 130, cTime = right - 170, hy = TOP + 26;
+    label(x0, hy, "Ended", C_MUTED);
+    label(cName, hy, "Job", C_MUTED);
+    label(cTime, hy, "Time", C_MUTED);
+    label(right, hy, "Result", C_MUTED, middle_right);
+    const int rh = std::min(52, (STATS_BOTTOM - 8 - (hy + 18)) / SHOW);
+    for (int i = 0; i < nRows; i++) {
+      const Row& r = rows[nRows - 1 - i];  // newest first
+      const int ry = hy + 18 + i * rh, cy = ry + rh / 2;
+      spr.drawFastHLine(x0, ry, right - x0, C_GRID);
+      time_t t = time_t(r.end);
+      tm lt = *localtime(&t);
+      strftime(buf, sizeof buf, "%m-%d %H:%M", &lt);
+      text(x0, cy, buf, F_MONO, C_MUTED, middle_left);
+      textFit(cName, cy, r.name, cTime - cName - 16, F_BODYB, C_TEXT, middle_left);
+      const int m = int((r.end - r.start) / 60);
+      snprintf(buf, sizeof buf, "%d:%02d", m / 60, m % 60);
+      text(cTime, cy, buf, F_MONO, C_TEXT, middle_left);
+      const int lw = label(right, cy, r.ok ? "Done" : "Failed", r.ok ? C_TEXT : C_CYAN, middle_right);
+      led(right - lw - 14, cy, r.ok ? C_GREEN : C_CYAN);
+    }
+  }
+  // totals
+  const int sx = M + tw + 12, sw = BODY_W - tw - 12, ix = sx + 20, iw = sw - 40;
+  card(sx, TOP, sw, bodyH);
+  const struct { const char* k; int v; uint32_t c; } tot[] = {{"Prints", total, C_TEXT}, {"Hours", int(secs / 3600), C_TEXT},
+                                                               {"Failed", failed, failed ? C_CYAN : C_TEXT}};
+  for (int i = 0; i < 3; i++) {
+    const int x = ix + iw * i / 3;
+    label(x, TOP + 26, tot[i].k, C_MUTED);
+    snprintf(buf, sizeof buf, "%d", tot[i].v);
+    text(x, TOP + 90, buf, F_MONOL, tot[i].c, baseline_left);
+  }
+  label(ix, TOP + 128, "Success rate", C_MUTED);
+  meter(ix, TOP + 144, iw, 14, total ? float(total - failed) / total : NAN, C_TEXT);
+  label(ix, TOP + 196, "Hours / 14 days", C_MUTED);
+  label(ix + iw, TOP + 196, "1 seg = 1 h", C_MUTED, middle_right);
+  const int segs = 8, by = STATS_BOTTOM - 46, colW = (iw + 5) / DAYS;  // a column of segments per day, bottom up
+  for (int dI = 0; dI < DAYS; dI++)
+    for (int k = 0; k < segs; k++)
+      spr.fillRect(ix + dI * colW, by - (k + 1) * 15 + 3, colW - 5, 12, k < lroundf(dayH[dI]) ? C_CYAN : C_TRACK);
+  if (clock) {
+    time_t now = time(nullptr), first = now - (DAYS - 1) * 86400;
+    strftime(buf, sizeof buf, "%b %d", localtime(&first));
+    label(ix, by + 18, buf, C_MUTED);
+    strftime(buf, sizeof buf, "%b %d", localtime(&now));
+    label(ix + iw, by + 18, buf, C_MUTED, middle_right);
+  }
+}
+
+// The Temps tab: nozzle and bed now, each against its target, and both over the graph window.
+static void drawPrinterTemps(const Printer& p, bool on) {
+  char buf[32];
+  card(M, TOP, BODY_W, 120);
+  const struct { const char* k; float cur, tgt; uint32_t c; const Hist* h; float hi; uint8_t id; } t[2] = {
+      {"Nozzle", p.noz, p.nozT, C_CYAN, &hPrNoz, 300, G_PR_NOZ}, {"Bed", p.bed, p.bedT, C_TEXT, &hPrBed, 120, G_PR_BED}};
+  for (int i = 0; i < 2; i++) {
+    const int x = M + 20 + i * (BODY_W / 2);
+    spr.fillRect(x, TOP + 23, 14, 3, t[i].c);
+    label(x + 22, TOP + 24, t[i].k, C_MUTED);
+    const bool has = on && !isnan(t[i].cur);
+    snprintf(buf, sizeof buf, has ? "%.0f" : "--", t[i].cur);
+    text(x, TOP + 82, buf, F_MONOL, has ? C_TEXT : C_DIM, baseline_left);
+    int nx = x + spr.textWidth(buf) + 4;
+    snprintf(buf, sizeof buf, on && t[i].tgt > 0 ? "/%.0f" DEG : DEG " OFF", t[i].tgt);
+    text(nx, TOP + 82, buf, F_MONOM, C_MUTED, baseline_left);
+    meter(x, TOP + 94, 300, 12, on && t[i].tgt > 0 && has ? t[i].cur / t[i].tgt : 0, t[i].c);
+    hit(x - 20, TOP, BODY_W / 2, 120, ACT_GAUGE, t[i].id);
+  }
+  const int cy = TOP + 132, ch = STATS_BOTTOM - cy, lh = (ch - 40 - 12) / 2;
+  card(M, cy, BODY_W, ch);
+  windowText(buf, sizeof buf, "Last %s");
+  label(M + 20, cy + 22, buf, C_MUTED);
+  for (int i = 0; i < 2; i++) {
+    const int ly = cy + 40 + i * (lh + 12);
+    chart(M + 20, ly, BODY_W - 40, lh, shown(*t[i].h), t[i].c, 20, t[i].hi, true);
+    hit(M, ly, BODY_W, lh, ACT_GAUGE, t[i].id);
+  }
+}
+
+// The Timelapses tab: the six latest recordings on the card (printer.cpp: timelapse/<start> <job>/<layer>.jpg), each
+// with its last frame, read when the tab opens.
+static bool jpegSize(const uint8_t* d, size_t n, int& w, int& h);
+static void drawLapses() {
+  constexpr int N = 6, TW = 320, TH = 160;
+  struct Lapse { char dir[64]; int frames, last; bool have; };
+  static Lapse lp[N];
+  static LGFX_Sprite thumb[N];  // apart from lp: sorting swaps structs, and a sprite doesn't survive being swapped
+  static int n = 0;
+  if (!lapsesRead) {
+    lapsesRead = true;
+    n = 0;
+    char dir[200];
+    snprintf(dir, sizeof dir, "%s/timelapse", cardDir ? cardDir : ".");
+    if (DIR* d = cardDir ? opendir(dir) : nullptr) {  // the N newest by name (names start with the date)
+      while (dirent* e = readdir(d)) {
+        if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof lp[0].dir) continue;
+        int at = n < N ? n++ : -1;
+        if (at < 0) {  // full: replace the oldest if this one is newer
+          for (int i = 0; i < N; i++) if (at < 0 || strcmp(lp[i].dir, lp[at].dir) < 0) at = i;
+          if (strcmp(e->d_name, lp[at].dir) <= 0) continue;
+        }
+        snprintf(lp[at].dir, sizeof lp[at].dir, "%s", e->d_name);
+      }
+      closedir(d);
+    }
+    std::sort(lp, lp + n, [](const Lapse& a, const Lapse& b) { return strcmp(a.dir, b.dir) > 0; });
+    for (int i = 0; i < n; i++) {
+      Lapse& l = lp[i];
+      LGFX_Sprite& th = thumb[i];
+      l.frames = l.last = 0;
+      l.have = false;
+      char sub[280];
+      snprintf(sub, sizeof sub, "%s/%s", dir, l.dir);
+      if (DIR* d = opendir(sub)) {
+        while (dirent* e = readdir(d)) {
+          const int k = atoi(e->d_name);
+          if (strstr(e->d_name, ".jpg")) { l.frames++; l.last = std::max(l.last, k); }
+        }
+        closedir(d);
+      }
+      char path[300];
+      snprintf(path, sizeof path, "%s/%d.jpg", sub, l.last);
+      std::vector<uint8_t> jpg;
+      int jw, jh;
+      if (l.frames && readFile(path, jpg, 2 * 1024 * 1024) && jpegSize(jpg.data(), jpg.size(), jw, jh) && sizeSprite(th, TW, TH)) {
+        const float sc = std::max(float(TW) / jw, float(TH) / jh);
+        th.fillScreen(0);
+        l.have = th.drawJpg(jpg.data(), jpg.size(), 0, 0, TW, TH, 0, 0, sc, sc, middle_center);
+      }
+    }
+  }
+  if (!n) {
+    card(M, TOP, BODY_W, STATS_BOTTOM - TOP);
+    text(W / 2, (TOP + STATS_BOTTOM) / 2, "No timelapses on the card yet: a print records one (Settings decides which panel).",
+         F_BODY, C_DIM, middle_center);
+    return;
+  }
+  char buf[64];
+  for (int i = 0; i < n; i++) {
+    const Lapse& l = lp[i];
+    const int x = M + i % 3 * (TW + 16), y = TOP + i / 3 * (TH + 76);
+    card(x, y, TW, TH + 64);
+    if (l.have) {
+      thumb[i].pushSprite(&spr, x, y);
+      roundCorners(x, y, TW, TH, 10, C_BG, -1, false);
+    }
+    const char* job = strchr(l.dir, ' ');
+    textFit(x + 16, y + TH + 22, job ? job + 1 : l.dir, TW - 32, F_BODYB, C_TEXT, middle_left);
+    snprintf(buf, sizeof buf, "%.10s / %d frames", l.dir, l.frames);
+    label(x + 16, y + TH + 46, buf, C_MUTED);
+  }
+}
+
+// ---- the Live tab: camera first, progress underneath, details in a column beside it ----
+constexpr int CAM_W = 620, CAM_H = 348;
 
 static void drawPrinterPage(const Data& d, const Status& s, const tm* clock) {
   const Printer& p = d.pr;
   const bool on = s.printer, busy = on && prBusy(p);
   uint32_t col = C_DIM;
   const char* st = !*PRINTER_IP ? "Not set up" : on ? prState(p, col) : "Offline";
-  char buf[64], left[32], line[64];
+  char buf[64];
 
   camImage(p, s, M, TOP, CAM_W, CAM_H);
   hit(M, TOP, CAM_W, CAM_H, ACT_CAM, 0);
 
-  // ---- progress under the camera ----
-  const int py = TOP + CAM_H + 12, ph = STATS_BOTTOM - py, px = M + 22, pw = CAM_W - 44;
+  // ---- progress under the camera: percent big, then remaining, finish time and layer ----
+  const int py = TOP + CAM_H + 12, ph = STATS_BOTTOM - py, px = M + 18, pw = CAM_W - 36;
   card(M, py, CAM_W, ph);
+  const int pct = busy ? std::min(std::max(p.pct, 0), 100) : on && !strcmp(p.state, "FINISH") ? 100 : 0;
   if (busy) {
-    snprintf(buf, sizeof buf, "%d%%", std::min(std::max(p.pct, 0), 100));
-    text(px, py + 12, buf, F_BIG, C_TEXT);
-    prProgress(p, clock, left, sizeof left, line, sizeof line);
-    text(px + pw, py + 18, left, F_STAT, C_TEXT, top_right);
+    snprintf(buf, sizeof buf, "%d", pct);
+    text(px, py + 66, buf, F_NUM, C_CYAN, baseline_left);
+    text(px + spr.textWidth(buf) + 4, py + 66, "%", F_MONOM, C_MUTED, baseline_left);
+    int rx = px + pw;
+    auto readout = [&](const char* k, const char* v) {
+      spr.setFont(F_MONOM);
+      const int w = std::max(int(spr.textWidth(v)), 70);
+      label(rx, py + 22, k, C_MUTED, middle_right);
+      text(rx, py + 64, v, F_MONOM, C_TEXT, baseline_right);
+      rx -= w + 28;
+    };
+    if (p.layers) { snprintf(buf, sizeof buf, "%d/%d", p.layer, p.layers); readout("Layer", buf); }
+    if (strcmp(p.state, "PAUSE") && clock && p.mins > 0) {
+      tm t = *clock;
+      t.tm_min += p.mins;
+      t.tm_sec = 0;
+      t.tm_isdst = -1;  // let mktime work out DST for the finish time, in case the print runs across a change
+      mktime(&t);
+      char hm[16];
+      fmtClock(hm, sizeof hm, &t);
+      readout("Done at", hm);
+    }
+    if (p.mins >= 0) { snprintf(buf, sizeof buf, "%d:%02d", p.mins / 60, p.mins % 60); readout("Remaining", buf); }
   } else {
-    text(px, py + 20, st, F_BIG, C_MUTED);
-    *line = 0;
+    text(px, py + 50, st, F_MONOM, C_MUTED, baseline_left);
   }
-  const int by = py + ph - 20;
-  spr.setFont(F_SMALL);
-  const int lw = *line ? spr.textWidth(line) + 16 : 0;
-  int pct = busy ? p.pct : on && !strcmp(p.state, "FINISH") ? 100 : 0;
-  spr.fillSmoothRoundRect(px, by - 6, pw - lw, 12, 6, C_TRACK);
-  if (pct > 0) spr.fillSmoothRoundRect(px, by - 6, std::max(12, (pw - lw) * std::min(pct, 100) / 100), 12, 6, busy ? C_TEAL : col);
-  if (*line) text(px + pw, by, line, F_SMALL, C_MUTED, middle_right);
+  meter(px, py + ph - 30, pw, 14, pct / 100.0f, busy ? C_CYAN : col);
 
   // ---- column: job, nozzle, bed (tap for the graph), fans ----
-  const int cx = M + CAM_W + 12, cw = BODY_W - CAM_W - 12, ix = cx + 20, iw = cw - 40;
+  const int cx = M + CAM_W + 12, cw = BODY_W - CAM_W - 12, ix = cx + 18, iw = cw - 36;
   int y = TOP;
-  card(cx, y, cw, 100);
-  text(ix, y + 16, "JOB", F_SMALL, C_DIM);
-  textFit(ix, y + 36, on && *p.name ? p.name : "No job", iw, F_BODYB, on && *p.name ? C_TEXT : C_DIM);
+  card(cx, y, cw, 96);
+  label(ix, y + 22, "Job", C_MUTED);
+  if (cardDir) {  // the print history, kept on the card
+    text(cx + cw - 26, y + 50, ICON_CHEVRON_RIGHT, I_S, C_DIM, middle_center);
+    hit(cx, y, cw, 96, ACT_PRINTS, 0);
+  }
+  textFit(ix, y + 48, on && *p.name ? p.name : "No job", iw - (cardDir ? 26 : 0), F_BODYB, on && *p.name ? C_TEXT : C_DIM,
+          middle_left);
   static const char* const speeds[] = {"", "Silent", "Standard", "Sport", "Ludicrous"};
   if (on && p.err) {
     snprintf(buf, sizeof buf, "Error code %04X_%04X", unsigned(p.err >> 16), unsigned(p.err & 0xFFFF));
-    text(ix, y + 66, buf, F_SMALL, C_RED);
+    label(ix, y + 74, buf, C_RED);
   } else if (on) {
-    snprintf(buf, sizeof buf, "%s%s%s%s", p.fil, *p.fil && p.speed >= 1 && p.speed <= 4 ? "  /  " : "",
-             p.speed >= 1 && p.speed <= 4 ? speeds[p.speed] : "", p.speed >= 1 && p.speed <= 4 ? " speed" : "");
-    text(ix, y + 66, buf, F_SMALL, p.speed >= 3 ? C_AMBER : C_MUTED);
+    snprintf(buf, sizeof buf, "%s%s%s", p.fil, *p.fil && p.speed >= 1 && p.speed <= 4 ? " / " : "",
+             p.speed >= 1 && p.speed <= 4 ? speeds[p.speed] : "");
+    label(ix, y + 74, buf, p.speed >= 3 ? C_AMBER : C_MUTED);
   }
-  y += 112;
-  auto temp = [&](const char* icon, uint32_t c, const char* label, float cur, float tgt, uint8_t id) {
-    card(cx, y, cw, 108);
-    text(ix + 12, y + 24, icon, I_S, c, middle_center);
-    text(ix + 32, y + 24, label, F_SMALL, C_DIM, middle_left);
+  y += 108;
+  auto temp = [&](const char* name, uint32_t c, float cur, float tgt, uint8_t id) {
+    card(cx, y, cw, 112);
+    label(ix, y + 22, name, C_MUTED);
+    snprintf(buf, sizeof buf, on && tgt > 0 ? "Target %.0f" DEG : "Off", tgt);
+    label(ix + iw, y + 22, buf, C_MUTED, middle_right);
     if (on && !isnan(cur)) snprintf(buf, sizeof buf, "%.0f" DEG, cur);
     else snprintf(buf, sizeof buf, "--");
-    text(ix, y + 44, buf, F_BIG, on ? C_TEXT : C_DIM);
-    snprintf(buf, sizeof buf, on && tgt > 0 ? "target %.0f" DEG : "off", tgt);
-    text(ix + iw, y + 58, buf, F_BODY, C_MUTED, top_right);
-    float f = on && tgt > 0 && !isnan(cur) ? clampf(cur / tgt, 0, 1) : 0;  // heating up toward the target
-    spr.fillSmoothRoundRect(ix, y + 90, iw, 8, 4, C_TRACK);
-    if (f > 0) spr.fillSmoothRoundRect(ix, y + 90, std::max(8, int(iw * f)), 8, 4, c);
-    hit(cx, y, cw, 108, ACT_GAUGE, id);
-    y += 120;
+    text(ix, y + 76, buf, F_MONOL, on ? C_TEXT : C_DIM, baseline_left);
+    meter(ix, y + 88, iw, 12, on && tgt > 0 && !isnan(cur) ? cur / tgt : 0, c);  // heating up toward the target
+    hit(cx, y, cw, 112, ACT_GAUGE, id);
+    y += 124;
   };
-  temp(ICON_WHATSHOT_FILL, C_PINK, "NOZZLE", p.noz, p.nozT, G_PR_NOZ);
-  temp(ICON_HEAT_FILL, C_CYAN, "BED", p.bed, p.bedT, G_PR_BED);
+  temp("Nozzle", C_CYAN, p.noz, p.nozT, G_PR_NOZ);
+  temp("Bed", C_TEXT, p.bed, p.bedT, G_PR_BED);
   const int fh = STATS_BOTTOM - y;
   card(cx, y, cw, fh);
-  text(ix + 12, y + 24, ICON_MODE_FAN_FILL, I_S, C_CYAN, middle_center);
-  text(ix + 32, y + 24, "FANS", F_SMALL, C_DIM, middle_left);
+  label(ix, y + 22, "Fans", C_MUTED);
   static const char* const fanL[] = {"Part", "Aux", "Chamber"};
   for (int i = 0; i < 3; i++) {
     int fx = ix + iw * i / 3;
     bool known = on && p.fan[i] >= 0;
-    if (known) snprintf(buf, sizeof buf, "%d%%", p.fan[i]);
-    text(fx, y + 44, known ? buf : "--", F_TITLE, known ? C_TEXT : C_DIM);
-    text(fx, y + 74, fanL[i], F_SMALL, C_MUTED);
+    if (known) snprintf(buf, sizeof buf, "%d", p.fan[i]);
+    text(fx, y + 66, known ? buf : "--", F_MONOM, known ? C_TEXT : C_DIM, baseline_left);
+    label(fx, y + 86, fanL[i], C_MUTED);
   }
 }
 
@@ -1081,39 +1632,41 @@ static void drawPrinterPage(const Data& d, const Status& s, const tm* clock) {
 static void drawCameraView(const Data& d, const Status& s, const tm* clock) {
   const Printer& p = d.pr;
   camImage(p, s, 0, 0, W, H, true);
-  // Top: a back chip (any tap closes this view) and the clock.
-  spr.setFont(F_BODYB);
-  const int bw = 44 + spr.textWidth(PRINTER_NAME) + 70;
-  spr.fillSmoothRoundRect(16, 14, bw, 44, 22, C_BG);
-  text(38, 36, ICON_ARROW_BACK_IOS_NEW, I_S, C_TEXT, middle_center);
-  text(60, 36, PRINTER_NAME, F_BODYB, C_TEXT, middle_left);
-  dot(16 + bw - 50, 36, s.cam ? C_GREEN : C_AMBER);
-  text(16 + bw - 40, 36, s.cam ? "live" : "stale", F_SMALL, C_MUTED, middle_left);
+  // Top: a back chip (any tap closes this view) and the clock, in black tags over the picture.
+  char buf[64];
+  auto tag = [&](int x, int w) { spr.fillSmoothRoundRect(x, 12, w, 32, 6, C_BG); };
+  snprintf(buf, sizeof buf, "%s / %s", PRINTER_NAME, s.cam ? "LIVE" : "STALE");
+  spr.setFont(F_LABEL);
+  const int bw = spr.textWidth(upcase(buf, sizeof buf, buf)) + 64;
+  tag(12, bw);
+  spr.drawWideLine(32, 22, 26, 28, 1.2f, C_TEXT);
+  spr.drawWideLine(26, 28, 32, 34, 1.2f, C_TEXT);
+  led(48, 28, s.cam ? C_RED : C_AMBER);
+  text(60, 28, buf, F_LABEL, C_TEXT, middle_left);
   if (clock) {
-    char buf[16];
     const char* ampm = fmtClock(buf, sizeof buf, clock);
-    spr.setFont(F_CLOCK);
-    int cw = spr.textWidth(buf) + (ampm ? 30 : 0) + 32;
-    spr.fillSmoothRoundRect(W - 16 - cw, 14, cw, 44, 22, C_BG);
-    text(W - 32 - (ampm ? 30 : 0), 48, buf, F_CLOCK, C_TEXT, baseline_right);
-    if (ampm) text(W - 32, 48, ampm, F_SMALL, C_MUTED, baseline_right);
+    spr.setFont(F_LABEL);
+    const int cw = spr.textWidth(buf) + (ampm ? spr.textWidth(ampm) + 8 : 0) + 28;
+    tag(W - 12 - cw, cw);
+    text(W - 26 - cw + 28, 28, buf, F_LABEL, C_TEXT, middle_left);
+    if (ampm) label(W - 26, 28, ampm, C_MUTED, middle_right);
   }
-  // Bottom: a fade, the progress line, and a thin bar along the edge.
-  for (int y = 508; y < H; y++) spr.fillRectAlpha(0, y, W, 1, std::min(235, (y - 508) * 6), mix(C_BG, 0x000000, 0.6f));
+  // Bottom: a black band with the progress and a meter.
   if (!s.printer || !prBusy(p)) return;
-  char pct[8], left[32], line[64];
-  snprintf(pct, sizeof pct, "%d%%", std::min(std::max(p.pct, 0), 100));
+  spr.fillRect(0, H - 64, W, 64, C_BG);
+  char left[32], line[64];
+  snprintf(buf, sizeof buf, "%d", std::min(std::max(p.pct, 0), 100));
   prProgress(p, clock, left, sizeof left, line, sizeof line);
   int x = 20;
-  text(x, 572, pct, F_BIG, C_TEXT, baseline_left);
-  x += spr.textWidth(pct) + 18;
-  text(x, 572, left, F_STAT, C_TEXT, baseline_left);
-  x += spr.textWidth(left) + 18;
-  text(x, 572, line, F_BODY, C_MUTED, baseline_left);
-  x += spr.textWidth(line) + 24;
-  textFit(W - 20, 572, p.name, W - 20 - x, F_BODY, C_MUTED, baseline_right);
-  spr.fillRect(0, H - 6, W, 6, C_TRACK);
-  spr.fillRect(0, H - 6, W * std::min(std::max(p.pct, 0), 100) / 100, 6, C_TEAL);
+  text(x, H - 22, buf, F_MONOM, C_CYAN, baseline_left);
+  x += spr.textWidth(buf) + 2;
+  text(x, H - 22, "%", F_MONO, C_MUTED, baseline_left);
+  x += 30;
+  x += label(x, H - 32, left, C_TEXT) + 20;
+  x += label(x, H - 32, line, C_MUTED) + 24;
+  char name[64];
+  textFit(W - 20, H - 32, upcase(name, sizeof name, p.name), W - 20 - x, F_LABEL, C_MUTED, middle_right);
+  meter(0, H - 8, W, 8, std::min(std::max(p.pct, 0), 100) / 100.0f, C_CYAN, 10);
 }
 
 // ---------- detail views: one full-screen graph per series, with stats over the graph window ----------
@@ -1143,46 +1696,45 @@ struct Series { const Hist* h; uint32_t col; float lo, hi; const char* name; con
 // One series: its value, min/avg/max chips, and a chart with dashed gridlines, their values at the right and the
 // time along the bottom. big: the single-series layout (112 px value); otherwise compact, for two stacked series.
 static void detailSeries(const Series& s, int x, int y, int w, int h, bool big) {
+  const Hist& hs = shown(*s.h);
   float mn = NAN, mx = NAN, sum = 0, now = NAN;
   int cnt = 0, first = -1;
-  for (int i = 0; i < s.h->count; i++) {
-    float v = s.h->at(i);
+  for (int i = 0; i < hs.count; i++) {
+    float v = hs.at(i);
     if (isnan(v)) continue;
     if (first < 0) first = i;
     mn = isnan(mn) ? v : fminf(mn, v);
     mx = isnan(mx) ? v : fmaxf(mx, v);
-    sum += v; cnt++; now = v;
+    sum += v; cnt++;
   }
+  for (int i = s.h->count - 1; i >= 0 && isnan(now); i--) now = s.h->at(i);  // the latest from the short ring
   char num[16], buf[48];
   const char* u;
   int cy;  // where the chart card starts
-  if (big) {
+  if (big) {  // the reading: NOW over a big mono number
     const bool has = fmtSplit(now, s.unit, num, sizeof num, u);
-    const char* shown = has ? num : s.none;
-    text(x + 8, y + 2, shown, has ? F_XL : F_HUGE, has ? s.col : C_DIM);
-    int nx = x + 8 + spr.textWidth(shown) + 6;
-    if (has) { text(nx, y + 22, u, F_BIG, C_MUTED); nx += spr.textWidth(u) + 14; }
-    text(nx, y + 80, "now", F_BODY, C_MUTED);
-    cy = y + 128;
+    label(x + 4, y + 16, "Now", C_MUTED);
+    text(x + 2, y + 104, has ? num : s.none, has ? F_NUM : F_MONOL, has ? s.col : C_DIM, baseline_left);
+    if (has) text(x + 2 + spr.textWidth(num) + 6, y + 104, u, F_MONOM, C_MUTED, baseline_left);
+    cy = y + 124;
   } else {
     card(x, y, w, h);
-    text(x + 22, y + 22, s.name, F_SMALL, C_DIM);
+    label(x + 20, y + 24, s.name, C_MUTED);
     const bool has = fmtSplit(now, s.unit, num, sizeof num, u);
-    text(x + 22, y + 40, has ? num : s.none, F_BIG, has ? s.col : C_DIM);
-    if (has) text(x + 22 + spr.textWidth(num) + 6, y + 52, u, F_BODY, C_MUTED);
+    text(x + 20, y + 78, has ? num : s.none, F_MONOL, has ? s.col : C_DIM, baseline_left);
+    if (has) text(x + 20 + spr.textWidth(num) + 6, y + 78, u, F_MONO, C_MUTED, baseline_left);
     cy = y;
   }
-  // Chips, right-aligned: MIN, AVG, MAX.
-  const struct { const char* cap; float v; } st[] = {{"MAX", mx}, {"AVG", cnt ? sum / cnt : NAN}, {"MIN", mn}};
-  int rx = x + w - (big ? 0 : 22);
+  // MIN, AVG, MAX at the right: a caption over each value.
+  const struct { const char* cap; float v; } st[] = {{"Max", mx}, {"Avg", cnt ? sum / cnt : NAN}, {"Min", mn}};
+  int rx = x + w - (big ? 4 : 20);
   for (auto& c : st) {
     fmtVal(buf, sizeof buf, c.v, s.unit);
-    spr.setFont(F_TITLE);
-    const int cw = std::max(100, int(spr.textWidth(buf)) + 36), ch = 64, ty = big ? y + 18 : y + 16;
-    spr.fillSmoothRoundRect(rx - cw, ty, cw, ch, 16, big ? C_CARD : field());
-    text(rx - 18, ty + 10, c.cap, F_SMALL, C_DIM, top_right);
-    text(rx - 18, ty + ch - 8, buf, F_TITLE, C_TEXT, bottom_right);
-    rx -= cw + 12;
+    spr.setFont(F_MONOM);
+    const int cw = std::max(90, int(spr.textWidth(buf))), ty = big ? y + 16 : y + 24;
+    label(rx, ty, c.cap, C_MUTED, middle_right);
+    text(rx, ty + (big ? 50 : 52), buf, F_MONOM, C_TEXT, baseline_right);
+    rx -= cw + 32;
   }
   // The chart.
   int gx, gy, gw, gh;
@@ -1190,27 +1742,27 @@ static void detailSeries(const Series& s, int x, int y, int w, int h, bool big) 
     card(x, cy, w, y + h - cy);
     gx = x + 22; gy = cy + 22; gw = w - 44 - 56; gh = y + h - cy - 22 - 46;
   } else {
-    gx = x + 22; gy = y + 92; gw = w - 44 - 56; gh = h - 92 - 40;
+    gx = x + 20; gy = y + 96; gw = w - 40 - 56; gh = h - 96 - 40;
   }
   float hi = s.hi > s.lo ? s.hi : fmaxf(isnan(mx) ? 1 : mx * 1.15f, s.lo + 1);
   float vlo = s.lo, vhi = hi;
-  if (s.hi > s.lo) { auto r = fitRange(*s.h, s.lo, hi); vlo = r.first; vhi = r.second; }
+  if (s.hi > s.lo) { auto r = fitRange(hs, s.lo, hi); vlo = r.first; vhi = r.second; }
   for (int k = 1; k <= 3; k++) {
     const int ly = gy + gh - gh * k / 4;
     for (int dx = gx; dx < gx + gw; dx += 8) spr.drawFastHLine(dx, ly, 3, C_TRACK);
     fmtVal(buf, sizeof buf, vlo + (vhi - vlo) * k / 4, s.unit);
-    text(gx + gw + 56, ly, buf, F_SMALL, C_DIM, middle_right);
+    label(gx + gw + 56, ly, buf, C_DIM, middle_right);
   }
-  chart(gx, gy, gw, gh, *s.h, s.col, vlo, vhi, false);
+  chart(gx, gy, gw, gh, hs, s.col, vlo, vhi, false);
   // Explain an empty graph, or the empty stretch before this series' history starts.
-  int emptyW = first < 0 ? gw : XScale(gx, gw, s.h->count).xa(first) - gx;
-  if (first < 0) snprintf(buf, sizeof buf, "No readings in the last %d min", settings.graphMin);
+  int emptyW = first < 0 ? gw : XScale(gx, gw, hs.count).xa(first) - gx;
+  if (first < 0) windowText(buf, sizeof buf, "No readings in the last %s");
   else snprintf(buf, sizeof buf, "No data yet");
   spr.setFont(F_BODY);
   if (emptyW > spr.textWidth(buf) + 40) text(gx + emptyW / 2, gy + gh / 2, buf, F_BODY, C_DIM, middle_center);
-  snprintf(buf, sizeof buf, "%d min ago", settings.graphMin);
-  text(gx, gy + gh + 12, buf, F_SMALL, C_DIM);
-  text(gx + gw, gy + gh + 12, "now", F_SMALL, C_DIM, top_right);
+  windowText(buf, sizeof buf, "%s ago");
+  label(gx, gy + gh + 20, buf, C_DIM);
+  label(gx + gw, gy + gh + 20, "now", C_DIM, middle_right);
 }
 
 // Returns false if the thing being detailed has gone (e.g. a container was removed): caller goes back.
@@ -1233,9 +1785,9 @@ static bool drawDetail(const Status& s, const tm* clock) {
         {"Nozzle temperature", PRINTER_NAME, PRINTER, &hPrNoz, C_PINK, 20, 300, DEGC},
         {"Bed temperature", PRINTER_NAME, PRINTER, &hPrBed, C_CYAN, 20, 120, DEGC}};
     const G& e = g[detailGauge];
-    snprintf(sub, sizeof sub, "%s  /  tap anywhere to close", e.host);
+    snprintf(sub, sizeof sub, "%s", e.host);
     bool online = e.src == PC ? s.pc : e.src == NAS ? s.nas : s.printer;
-    background(e.col);
+    background(e.col, 0.10f, "stats");
     statusBar(clock, s.wifi, "", e.col, e.title, sub, 0, online, offTxt[e.src], true);
     detailSeries({e.h, e.col, e.lo, e.hi, e.title, e.unit}, M, TOP, BODY_W, BOTTOM - TOP, true);
     return true;
@@ -1243,17 +1795,17 @@ static bool drawDetail(const Status& s, const tm* clock) {
   Named* h = detail == DET_DISK ? named(diskH, MAX_DISKS, detailName, false) : named(ctrH, MAX_CTR, detailName, false);
   if (!h) return false;
   const int hh = (BOTTOM - TOP - GAP) / 2;
-  background(C_CYAN);
+  background(C_CYAN, 0.10f, "stats");
   if (detail == DET_DISK) {
-    snprintf(sub, sizeof sub, NAS_NAME " disk  /  tap anywhere to close");
+    snprintf(sub, sizeof sub, NAS_NAME " disk");
     statusBar(clock, s.wifi, "", C_CYAN, detailName, sub, 0, s.unraid, offTxt[2], true);
-    detailSeries({&h->a, C_PINK, 20, 60, "TEMPERATURE", DEGC, "asleep"}, M, TOP, BODY_W, hh, false);
-    detailSeries({&h->b, C_TEAL, 0, 100, "USED", "%"}, M, TOP + hh + GAP, BODY_W, hh, false);
+    detailSeries({&h->a, C_CYAN, 20, 60, "Temperature", DEGC, "asleep"}, M, TOP, BODY_W, hh, false);
+    detailSeries({&h->b, C_TEXT, 0, 100, "Used", "%"}, M, TOP + hh + GAP, BODY_W, hh, false);
   } else {
-    snprintf(sub, sizeof sub, NAS_NAME " container  /  tap anywhere to close");
+    snprintf(sub, sizeof sub, NAS_NAME " container");
     statusBar(clock, s.wifi, "", C_CYAN, detailName, sub, 0, s.docker, offTxt[3], true);
     detailSeries({&h->a, C_CYAN, 0, 0, "CPU", "%"}, M, TOP, BODY_W, hh, false);
-    detailSeries({&h->b, C_PINK, 0, 0, "MEMORY", "MB"}, M, TOP + hh + GAP, BODY_W, hh, false);
+    detailSeries({&h->b, C_TEXT, 0, 0, "Memory", "MB"}, M, TOP + hh + GAP, BODY_W, hh, false);
   }
   return true;
 }
@@ -1273,7 +1825,7 @@ enum Op : uint8_t {
   OP_FUNC = 72,   // + Function (dropdown list entries; keep last)
 };
 static bool isDropOption(uint8_t op) { return op >= OP_FUNC; }
-static const uint8_t SLEEP_OPTS[] = {0, 5, 10, 30, 60}, ROT_OPTS[] = {0, 15, 30, 60}, GRAPH_OPTS[] = {15, 30, 60};
+static const uint8_t SLEEP_OPTS[] = {0, 5, 10, 30, 60}, ROT_OPTS[] = {0, 15, 30, 60}, GRAPH_OPTS[] = {15, 30, 60, GRAPH_6H, GRAPH_24H, GRAPH_7D};
 static bool settingsChanged = false, restartArmed = false, restartNow = false;
 
 bool uiTakeSettingsChanged() { bool c = settingsChanged; settingsChanged = false; return c; }
@@ -1312,7 +1864,7 @@ static void applyOp(uint8_t op) {
       } else if (op >= OP_START) settings.startPage = op - OP_START;
       else if (op >= OP_GRAPH) {
         settings.graphMin = GRAPH_OPTS[op - OP_GRAPH];
-        if (settings.graphMin != before.graphMin) clearHistory();
+        if (shortMin() != std::min(graphMinutes(before.graphMin), 60)) clearHistory();
       } else if (op >= OP_CLOCK) settings.clock24 = op - OP_CLOCK;
       else if (op >= OP_ROT) settings.rotateSec = ROT_OPTS[op - OP_ROT];
       else if (op >= OP_SLEEP) settings.sleepMin = SLEEP_OPTS[op - OP_SLEEP];
@@ -1328,7 +1880,7 @@ static void fmtHour(char* buf, size_t n, int h) {
 // ---- controls (each registers its own tap targets) ----
 // A rounded button: a label, or for "+" / "-" the add and remove icons (so both match in width and weight).
 static void button(int x, int y, int w, int h, const char* label, uint32_t col, uint8_t op, uint32_t bg = 0) {
-  spr.fillSmoothRoundRect(x, y, w, h, h / 2, bg ? bg : field());
+  spr.fillSmoothRoundRect(x, y, w, h, h / 2, bg ? bg : C_BLUE);
   if ((label[0] == '+' || label[0] == '-') && !label[1])
     text(x + w / 2, y + h / 2, label[0] == '+' ? ICON_ADD : ICON_REMOVE, I_S, col, middle_center);
   else
@@ -1340,29 +1892,31 @@ static void button(int x, int y, int w, int h, const char* label, uint32_t col, 
 static int stepper(int rx, int cy, const char* value, uint8_t opDn, uint8_t opUp, bool dim, int mid = 96) {
   uint32_t c = dim ? C_MUTED : C_TEXT;
   button(rx - 44, cy - 20, 44, 40, "+", c, opUp);
-  text(rx - 44 - mid / 2, cy, value, F_STAT, c, middle_center);
+  text(rx - 44 - mid / 2, cy, value, mid < 96 ? F_MONO : F_MONOM, c, middle_center);
   button(rx - 44 - mid - 44, cy - 20, 44, 40, "-", c, opDn);
   return rx - 44 - mid - 44;
 }
 
-// track: the control's backing (0 = the usual field colour; the radar's floats on the map use the base colour).
+// A row of detents: the chosen one lit off-white with dark text. track: the backing (0 = the usual).
 static void segmented(int rx, int cy, const char* const* labels, int n, int sel, uint8_t opBase, int sw = 62,
                       Act act = ACT_SET, uint32_t track = 0, uint32_t accent = 0) {
   const int sh = 40, x0 = rx - n * sw - 6;
-  spr.fillSmoothRoundRect(x0, cy - sh / 2, n * sw + 6, sh, sh / 2, track ? track : field());
+  spr.fillSmoothRoundRect(x0, cy - sh / 2, n * sw + 6, sh, sh / 2, C_LINE);
+  spr.fillSmoothRoundRect(x0 + 1, cy - sh / 2 + 1, n * sw + 4, sh - 2, sh / 2 - 1, track ? track : mix(C_TRACK, C_CARD, 0.3f));
+  char buf[24];
   for (int i = 0; i < n; i++) {
     int x = x0 + 3 + i * sw;
-    if (i == sel) spr.fillSmoothRoundRect(x, cy - sh / 2 + 3, sw, sh - 6, (sh - 6) / 2, mix(accent ? accent : C_CYAN, C_CARD, 0.32f));
-    text(x + sw / 2, cy, labels[i], F_BODY, i == sel ? C_TEXT : C_MUTED, middle_center);
+    if (i == sel) spr.fillSmoothRoundRect(x, cy - sh / 2 + 3, sw, sh - 6, (sh - 6) / 2, accent ? accent : C_TEXT);
+    text(x + sw / 2, cy, upcase(buf, sizeof buf, labels[i]), F_LABEL, i == sel ? C_BG : C_MUTED, middle_center);
     hit(x, cy - sh / 2 - 5, sw, sh + 10, act, opBase + i);
   }
 }
 
 static void toggle(int rx, int cy, bool on, uint8_t op) {
-  const int tw = 62, th = 34, x = rx - tw;
-  spr.fillSmoothRoundRect(x, cy - th / 2, tw, th, th / 2, on ? mix(C_GREEN, C_CARD, 0.6f) : field());
-  spr.fillSmoothCircle(on ? x + tw - th / 2 : x + th / 2, cy, th / 2 - 4, on ? C_TEXT : C_MUTED);
-  text(x - 14, cy, on ? "On" : "Off", F_BODY, on ? C_TEXT : C_MUTED, middle_right);
+  const int tw = 56, th = 30, x = rx - tw;
+  spr.fillSmoothRoundRect(x, cy - th / 2, tw, th, th / 2, on ? C_CYAN : C_TRACK);
+  spr.fillSmoothCircle(on ? x + tw - th / 2 : x + th / 2, cy, th / 2 - 4, on ? C_BG : C_MUTED);
+  label(x - 14, cy, on ? "On" : "Off", on ? C_TEXT : C_MUTED, middle_right);
   hit(x - 60, cy - th / 2 - 8, tw + 60, th + 16, ACT_SET, op);
 }
 
@@ -1374,72 +1928,71 @@ static void fmtAge(char* buf, size_t n, uint32_t s) {
 }
 
 static void drawSettings(const Status& st, const tm* clock, const SysInfo& sys) {
-  background(C_BLUE);
-  statusBar(clock, st.wifi, "", C_BLUE, "Settings", "saved automatically  /  swipe or tap the arrow to go back", 0, true,
-            nullptr, true);
+  background(C_BLUE, 0.10f, "settings");
+  statusBar(clock, st.wifi, "", C_BLUE, "Settings", "saved automatically", 0, true, nullptr, true);
   char buf[48];
 
   // ---- left: display controls, a row each ----
   const int lw = 600, lx = M, rx = lx + lw - 22, rowH = 57;
   card(lx, TOP, lw, BOTTOM - TOP);
   int cy = TOP + 6 + rowH / 2, row = 0;
-  auto label = [&](const char* icon, const char* s, bool dim = false) {
+  auto rowLabel = [&](const char* icon, const char* s, bool dim = false) {
+    (void)icon;
     if (row++) spr.drawFastHLine(lx + 22, cy - rowH / 2, lw - 44, C_GRID);
-    text(lx + 36, cy, icon, I_S, dim ? C_DIM : C_MUTED, middle_center);
-    text(lx + 62, cy, s, F_BODY, dim ? C_MUTED : C_TEXT, middle_left);
+    text(lx + 22, cy, s, F_BODY, dim ? C_MUTED : C_TEXT, middle_left);
   };
   auto next = [&]() { cy += rowH; };
 
-  label(ICON_LIGHT_MODE_FILL, "Brightness");
+  rowLabel(ICON_LIGHT_MODE_FILL, "Brightness");
   snprintf(buf, sizeof buf, "%d%%", toPct(settings.brightness));
   stepper(rx, cy, buf, OP_BRIGHT_DN, OP_BRIGHT_UP, false);
   next();
 
   static const char* const sleepL[] = {"Off", "5", "10", "30", "60"};
-  label(ICON_BEDTIME_FILL, "Screen sleep (min)");
+  rowLabel(ICON_BEDTIME_FILL, "Screen sleep (min)");
   int sel = 0;
   for (int i = 0; i < 5; i++) if (SLEEP_OPTS[i] == settings.sleepMin) sel = i;
   segmented(rx, cy, sleepL, 5, sel, OP_SLEEP, 56);
   next();
 
   static const char* const rotL[] = {"Off", "15", "30", "60"};
-  label(ICON_AUTORENEW_FILL, "Auto-rotate pages (s)");
+  rowLabel(ICON_AUTORENEW_FILL, "Auto-rotate pages (s)");
   sel = 0;
   for (int i = 0; i < 4; i++) if (ROT_OPTS[i] == settings.rotateSec) sel = i;
   segmented(rx, cy, rotL, 4, sel, OP_ROT, 56);
   next();
 
-  static const char* const startL[PAGE_COUNT] = {"PC", "NAS", "Disks", "Docker", "Print"};  // index = startPage
-  label(ICON_HOME_FILL, "Stats start page");
-  segmented(rx, cy, startL, PAGE_COUNT, settings.startPage, OP_START, 70);
+  static const char* const startL[STATS_PAGES] = {"PC", "NAS", "Disks", "Docker"};  // index = startPage
+  rowLabel(ICON_HOME_FILL, "Stats start page");
+  segmented(rx, cy, startL, STATS_PAGES, settings.startPage, OP_START, 70);
   next();
 
-  static const char* const graphL[] = {"15", "30", "60"};
-  label(ICON_SHOW_CHART_FILL, "Graph window (min)");
+  static const char* const graphL[] = {"15m", "30m", "1h", "6h", "24h", "7d"};
+  rowLabel(ICON_SHOW_CHART_FILL, "Graph window");
   sel = 0;
-  for (int i = 0; i < 3; i++) if (GRAPH_OPTS[i] == settings.graphMin) sel = i;
-  segmented(rx, cy, graphL, 3, sel, OP_GRAPH, 56);
+  for (int i = 0; i < 6; i++) if (GRAPH_OPTS[i] == settings.graphMin) sel = i;
+  segmented(rx, cy, graphL, 6, sel, OP_GRAPH, 56);
   next();
 
   static const char* const clockL[] = {"12 h", "24 h"};
-  label(ICON_SCHEDULE_FILL, "Clock");
+  rowLabel(ICON_SCHEDULE_FILL, "Clock");
   segmented(rx, cy, clockL, 2, settings.clock24, OP_CLOCK, 70);
   next();
 
-  label(ICON_DARK_MODE_FILL, "Night mode");
+  rowLabel(ICON_DARK_MODE_FILL, "Night mode");
   toggle(rx, cy, settings.nightOn, OP_NIGHT);
   next();
 
   const bool dim = !settings.nightOn;  // night rows stay editable, just quieter while night mode is off
-  label(ICON_NIGHTS_STAY_FILL, "Night hours", dim);  // start and end share a row: "10 PM  to  7 AM"
+  rowLabel(ICON_NIGHTS_STAY_FILL, "Night hours", dim);  // start and end share a row: "10 PM  to  7 AM"
   fmtHour(buf, sizeof buf, settings.nightTo);
-  int left = stepper(rx, cy, buf, OP_NTO_DN, OP_NTO_UP, dim, 76);
-  text(left - 16, cy, "to", F_BODY, C_MUTED, middle_center);
+  int left = stepper(rx, cy, buf, OP_NTO_DN, OP_NTO_UP, dim, 84);
+  label(left - 14, cy, "to", C_MUTED, middle_center);
   fmtHour(buf, sizeof buf, settings.nightFrom);
-  stepper(left - 32, cy, buf, OP_NFROM_DN, OP_NFROM_UP, dim, 76);
+  stepper(left - 28, cy, buf, OP_NFROM_DN, OP_NFROM_UP, dim, 84);
   next();
 
-  label(ICON_BRIGHTNESS_LOW_FILL, "Night brightness", dim);
+  rowLabel(ICON_BRIGHTNESS_LOW_FILL, "Night brightness", dim);
   snprintf(buf, sizeof buf, "%d%%", toPct(settings.nightBright));
   stepper(rx, cy, buf, OP_NBRIGHT_DN, OP_NBRIGHT_UP, dim);
 
@@ -1447,23 +2000,23 @@ static void drawSettings(const Status& st, const tm* clock, const SysInfo& sys) 
   const int sx = lx + lw + 12, sw = BODY_W - lw - 12, srx = sx + sw - 22;
   card(sx, TOP, sw, BOTTOM - TOP);
   // Function: a dropdown, so more can be added without crowding the row. Its list is drawn last, on top.
-  static const char* const fnL[FN_COUNT] = {"Server Stats", "Macro Pad", "Launcher", "Stream Deck", "Weather Radar",
-                                            "Spotify"};
+  static const char* const fnL[FN_COUNT] = {"Server Stats", "Jellyfin", "Home", "Network", "Weather Radar",
+                                            "Spotify", "Printer"};
   const int dw = 200, dh = 44, dx = srx - dw, dy = TOP + 18;
-  text(sx + 36, dy + dh / 2, ICON_WIDGETS_FILL, I_S, C_CYAN, middle_center);
-  text(sx + 62, dy + dh / 2, "Function", F_BODY, C_TEXT, middle_left);
-  spr.fillSmoothRoundRect(dx, dy, dw, dh, 14, field());
+  text(sx + 22, dy + dh / 2, "Opens to", F_BODY, C_TEXT, middle_left);
+  spr.fillSmoothRoundRect(dx, dy, dw, dh, 10, C_LINE);
+  spr.fillSmoothRoundRect(dx + 1, dy + 1, dw - 2, dh - 2, 9, C_BLUE);
   text(dx + 16, dy + dh / 2, fnL[settings.function], F_BODY, C_TEXT, middle_left);
   text(dx + dw - 22, dy + dh / 2, dropOpen ? ICON_EXPAND_LESS : ICON_EXPAND_MORE, I_S, C_MUTED, middle_center);
   hit(dx, dy, dw, dh, ACT_SET, OP_FUNC_OPEN);
 
   int y = TOP + 88;
-  text(sx + 22, y, "STATUS", F_SMALL, C_DIM, middle_left);
+  label(sx + 22, y, "Status", C_MUTED);
   y += 30;
   auto row2 = [&](const char* icon, const char* k, const char* v, uint32_t vc) {
-    text(sx + 36, y, icon, I_S, C_DIM, middle_center);
-    text(sx + 62, y, k, F_BODY, C_MUTED, middle_left);
-    text(srx, y, v, F_BODY, vc, middle_right);
+    (void)icon;
+    text(sx + 22, y, k, F_BODY, C_MUTED, middle_left);
+    text(srx, y, v, F_MONO, vc, middle_right);
     y += 32;
   };
   if (st.wifi) {
@@ -1483,125 +2036,399 @@ static void drawSettings(const Status& st, const tm* clock, const SysInfo& sys) 
   row2(ICON_MEMORY, "RAM / PSRAM", buf, C_TEXT);
 
   y += 4;
-  text(sx + 22, y, "DATA SOURCES", F_SMALL, C_DIM, middle_left);
+  label(sx + 22, y, "Data sources", C_MUTED);
   y += 28;
   const struct { const char* name; bool ok; } src[] = {{"Desktop (LHM)", st.pc}, {"NAS (Glances)", st.nas},
       {"Unraid API", st.unraid}, {"Docker", st.docker}, {"Printer (MQTT)", st.printer}};
   for (int i = 0; i < 5; i++) {
     bool never = sys.ageS[i] == UINT32_MAX;
-    dot(sx + 36, y, src[i].ok ? C_GREEN : never ? C_DIM : C_RED);
-    text(sx + 62, y, src[i].name, F_BODY, C_TEXT, middle_left);
+    led(sx + 28, y, src[i].ok ? C_GREEN : never ? C_DIM : C_RED);
+    text(sx + 44, y, src[i].name, F_BODY, C_TEXT, middle_left);
     fmtAge(buf, sizeof buf, sys.ageS[i]);
-    text(srx, y, buf, F_SMALL, src[i].ok ? C_MUTED : C_TEXT, middle_right);
+    label(srx, y, buf, src[i].ok ? C_MUTED : C_TEXT, middle_right);
     y += 27;
   }
   if (*SPOTIFY_REFRESH) {
-    dot(sx + 36, y, st.spotify ? C_GREEN : C_DIM);
-    text(sx + 62, y, "Spotify", F_BODY, C_TEXT, middle_left);
-    text(srx, y, st.spotify ? "connected" : "when open", F_SMALL, C_MUTED, middle_right);
+    led(sx + 28, y, st.spotify ? C_GREEN : C_DIM);
+    text(sx + 44, y, "Spotify", F_BODY, C_TEXT, middle_left);
+    label(srx, y, st.spotify ? "connected" : "when open", C_MUTED, middle_right);
   }
 
   const int bh = 48, bx = sx + 22, bw = sw - 44, by = BOTTOM - 18 - bh;  // warning-coloured: it reboots the panel
   const uint32_t rc = restartArmed ? C_RED : C_AMBER;
-  spr.fillSmoothRoundRect(bx, by, bw, bh, bh / 2, mix(rc, C_CARD, 0.45f));
-  spr.fillSmoothRoundRect(bx + 2, by + 2, bw - 4, bh - 4, bh / 2 - 2, mix(rc, C_CARD, 0.12f));
-  const char* rl = restartArmed ? "Tap again to restart" : "Restart panel";
-  spr.setFont(F_BODYB);
-  const int tx = bx + (bw - spr.textWidth(rl) - 36) / 2;
-  text(tx + 12, by + bh / 2, ICON_RESTART_ALT, I_S, rc, middle_center);
-  text(tx + 36, by + bh / 2, rl, F_BODYB, rc, middle_left);
+  spr.fillSmoothRoundRect(bx, by, bw, bh, bh / 2, mix(rc, C_CARD, 0.5f));
+  spr.fillSmoothRoundRect(bx + 1, by + 1, bw - 2, bh - 2, bh / 2 - 1, C_CARD);
+  label(bx + bw / 2, by + bh / 2, restartArmed ? "Tap again to restart" : "Restart panel", rc, middle_center);
   hit(bx - 6, by - 5, bw + 12, bh + 10, ACT_SET, OP_RESTART);
 
   if (dropOpen) {  // the Function list, over the status rows
     int ly = dy + dh + 6;
     spr.fillSmoothRoundRect(dx - 2, ly + 2, dw + 6, FN_COUNT * dh + 14, 16, C_BG);  // drop shadow: reads as floating
-    spr.fillSmoothRoundRect(dx, ly, dw, FN_COUNT * dh + 8, 14, C_TRACK);
+    spr.fillSmoothRoundRect(dx, ly, dw, FN_COUNT * dh + 8, 10, C_LINE);
+    spr.fillSmoothRoundRect(dx + 1, ly + 1, dw - 2, FN_COUNT * dh + 6, 9, C_BLUE);
     for (int i = 0; i < FN_COUNT; i++) {
       int oy = ly + 4 + i * dh;
-      if (i == settings.function) spr.fillSmoothRoundRect(dx + 4, oy, dw - 8, dh, 12, mix(C_CYAN, C_CARD, 0.32f));
+      if (i == settings.function) spr.fillSmoothCircle(dx + dw - 22, oy + dh / 2, 3, C_CYAN);
       text(dx + 16, oy + dh / 2, fnL[i], F_BODY, i == settings.function ? C_TEXT : C_MUTED, middle_left);
       hit(dx, oy, dw, dh, ACT_SET, OP_FUNC + i);
     }
   }
 }
 
-// ---------- launcher, macro pad, stream deck ----------
-// Media keys' icons, from the key's consumer usage (config.h MACRO_KEYS), for keys without an icon of their own.
-static const char* mediaGlyph(uint16_t code) {
-  return code == 0xCD ? ICON_PLAY_PAUSE_FILL : code == 0xB5 ? ICON_SKIP_NEXT_FILL : code == 0xB6 ? ICON_SKIP_PREVIOUS_FILL
-       : code == 0xE2 ? ICON_VOLUME_OFF_FILL : code == 0xE9 ? ICON_VOLUME_UP_FILL : code == 0xEA ? ICON_VOLUME_DOWN_FILL
-       : nullptr;
+// ---------- Jellyfin and Network (services.cpp polls them) ----------
+static LGFX_Sprite jfPic[JF_STREAMS + JF_LATEST];
+static char jfPicId[JF_STREAMS + JF_LATEST][36];
+
+bool uiJellyfinWanted() { return !home && app == FN_JELLYFIN; }
+bool uiNetworkWanted() { return !home && app == FN_NETWORK; }
+bool uiNetDevicesWanted() { return uiNetworkWanted() && netTab == 1; }
+int uiTakeNetPause() { int s = netPauseReq; netPauseReq = -1; return s; }
+
+// The services task's: the server sized the poster to fill w x h, so this only centres any overhang.
+bool uiPosterDecode(LGFX_Sprite& dst, const uint8_t* jpg, size_t len, int w, int h) {
+  int jw, jh;
+  if (!jpegSize(jpg, len, jw, jh) || !sizeSprite(dst, w, h)) return false;
+  dst.fillScreen(0);
+  return dst.drawJpg(jpg, len, std::max(0, (w - jw) / 2), std::max(0, (h - jh) / 2), w, h, std::max(0, (jw - w) / 2),
+                     std::max(0, (jh - h) / 2));
+}
+void uiPoster(int slot, const char* id, const LGFX_Sprite& p) {
+  if (slot < 0 || slot >= JF_STREAMS + JF_LATEST || !sizeSprite(jfPic[slot], p.width(), p.height())) return;
+  memcpy(jfPic[slot].getBuffer(), const_cast<LGFX_Sprite&>(p).getBuffer(), size_t(p.width()) * p.height() * 2);
+  snprintf(jfPicId[slot], sizeof jfPicId[slot], "%s", id);
+}
+static const LGFX_Sprite* poster(int slot, const char* id) { return *id && !strcmp(jfPicId[slot], id) ? &jfPic[slot] : nullptr; }
+
+// A poster at w x h (scaled if its slot holds another size), or its title on a plain block until it arrives.
+static void drawPoster(const LGFX_Sprite* p, int x, int y, int w, int h, const char* title, uint32_t under) {
+  if (p) {
+    auto& s = const_cast<LGFX_Sprite&>(*p);
+    if (s.width() == w && s.height() == h) s.pushSprite(&spr, x, y);
+    else {
+      spr.setClipRect(x, y, w, h);
+      s.pushRotateZoomWithAA(&spr, x + w / 2.0f, y + h / 2.0f, 0, float(w) / s.width(), float(h) / s.height());
+      spr.clearClipRect();
+    }
+    roundCorners(x, y, w, h, w >= 80 ? 6 : 4, under);
+    return;
+  }
+  spr.fillSmoothRoundRect(x, y, w, h, w >= 80 ? 6 : 4, C_TRACK);
+  if (title && w >= 80) textFit(x + 10, y + h - 12, title, w - 20, F_BODYB, C_MUTED, bottom_left);
 }
 
-// Macro pad: a grid of keys (config.h MACRO_KEYS), each an icon, its label and its shortcut; a tap is sent to the PC
-// as a USB keystroke by main.cpp.
-static void drawMacroPad(const Status& s, const tm* clock) {
-  background(C_PINK);
-  statusBar(clock, true, ICON_KEYBOARD_FILL, C_PINK, "Macro Pad", "USB connected  /  swipe up for home", C_GREEN, s.usb,
-            "USB not connected: plug the board's USB-A port into the PC");
-  const int cols = 4, rows = (N_MACROS + cols - 1) / cols, g = 12;
-  const int kw = (BODY_W - (cols - 1) * g) / cols, kh = (BOTTOM - TOP - (rows - 1) * g) / rows;
-  for (int i = 0; i < N_MACROS; i++) {
-    const Macro& m = MACROS[i];
-    const int x = M + i % cols * (kw + g), y = TOP + i / cols * (kh + g), cx = x + kw / 2, cy = y + kh / 2;
-    spr.fillSmoothRoundRect(x, y, kw, kh, 20, i == macroFlash ? mix(C_PINK, C_CARD, 0.28f) : C_CARD);
-    const char* icon = m.icon ? m.icon : m.kind == MK_MEDIA ? mediaGlyph(m.code) : nullptr;
-    if (icon) {
-      text(cx, cy - 36, icon, I_M, C_PINK, middle_center);
-      textFit(cx, cy + 6, m.label, kw - 24, F_TITLE, C_TEXT, middle_center);
-      textFit(cx, cy + 36, m.hint, kw - 24, F_SMALL, C_MUTED, middle_center);
-    } else {
-      textFit(cx, cy - 10, m.label, kw - 24, F_TITLE, C_TEXT, middle_center);
-      textFit(cx, cy + 22, m.hint, kw - 24, F_SMALL, C_MUTED, middle_center);
-    }
-    hit(x, y, kw, kh, ACT_MACRO, i);
-  }
-  macroFlash = -1;
+static void fmtDur(char* buf, size_t n, uint32_t ms) {
+  const unsigned s = ms / 1000;
+  if (s >= 3600) snprintf(buf, n, "%u:%02u:%02u", s / 3600, s / 60 % 60, s % 60);
+  else snprintf(buf, n, "%u:%02u", s / 60, s % 60);
 }
 
-static LGFX_Sprite deckImg[DECK_KEYS];
-static bool deckHas[DECK_KEYS];
+// An outlined tag in the label face ("Direct play"); returns its width.
+static int tag(int x, int cy, const char* s) {
+  char buf[32];
+  upcase(buf, sizeof buf, s);
+  spr.setFont(F_LABEL);
+  const int w = spr.textWidth(buf) + 18;
+  spr.fillSmoothRoundRect(x, cy - 13, w, 26, 5, C_LINE);
+  spr.fillSmoothRoundRect(x + 1, cy - 12, w - 2, 24, 4, C_CARD);
+  text(x + 9, cy, buf, F_LABEL, C_MUTED, middle_left);
+  return w;
+}
 
-void uiDeckKey(int key, const uint8_t* data, size_t len, bool png) {
-  if (key < 0 || key >= DECK_KEYS) return;
-  LGFX_Sprite& k = deckImg[key];
-  deckHas[key] = false;
-  if (!len) return;
-  if (!k.getBuffer()) {
-    k.setPsram(true);
-    k.setColorDepth(16);
-    if (!k.createSprite(DECK_PX, DECK_PX)) return;
+static void centreNote(const char* s, uint32_t col = C_DIM) { text(W / 2, (TOP + STATS_BOTTOM) / 2, s, F_STAT, col, middle_center); }
+
+static bool jfSetUp(const Jellyfin& j) { return (*JELLYFIN_URL && *JELLYFIN_KEY) || j.known; }  // or the preview's sample
+
+// Now playing: the first stream big (poster, title, how it plays, progress); at the right the second stream, the
+// server's load and the library's size.
+static void drawJellyfinPlaying(const Data& d, const Status& s) {
+  const Jellyfin& j = d.jf;
+  const int lw = 628, rx = M + lw + 12, rw = W - M - rx, h = STATS_BOTTOM - TOP;
+  card(M, TOP, lw, h);
+  char buf[96];
+  if (!j.nStreams) {
+    text(M + lw / 2, TOP + h / 2 - 14, j.known ? "Nothing playing" : s.wifi ? "Asking Jellyfin..." : "Waiting for Wi-Fi...",
+         F_STAT, C_DIM, middle_center);
+    if (j.known) label(M + lw / 2, TOP + h / 2 + 22, "Streams show here as they start", C_DIM, middle_center);
+  } else {
+    const JfStream& st = j.s[0];
+    const int px = M + 24, py = TOP + 24, tx = px + JF_BIG_W + 24, tw = M + lw - 24 - tx;
+    drawPoster(poster(0, st.poster), px, py, JF_BIG_W, JF_BIG_H, nullptr, C_CARD);
+    led(tx + 4, py + 8, st.paused ? C_AMBER : C_GREEN);
+    snprintf(buf, sizeof buf, "%s / %s", st.paused ? "Paused" : "Playing", st.device);
+    char u[96];
+    textFit(tx + 18, py + 8, upcase(u, sizeof u, buf), tw - 18, F_LABEL, C_MUTED, middle_left);
+    textFit(tx, py + 34, st.title, tw, F_HUGE, C_TEXT);
+    textFit(tx, py + 92, st.sub, tw, F_STAT, C_MUTED);
+    int gx = tx;
+    gx += tag(gx, py + 146, st.method) + 8;
+    if (*st.video) tag(gx, py + 146, st.video);
+    if (*st.user) {
+      spr.fillSmoothCircle(tx + 14, py + JF_BIG_H - 14, 14, C_TRACK);
+      char initial[2] = {char(toupper(uint8_t(st.user[0]))), 0};
+      text(tx + 14, py + JF_BIG_H - 14, initial, F_SMALL, C_TEXT, middle_center);
+      textFit(tx + 38, py + JF_BIG_H - 14, st.user, tw - 38, F_BODY, C_TEXT, middle_left);
+    }
+    const int my = py + JF_BIG_H + 28;
+    meter(px, my, lw - 48, 14, st.durMs ? float(st.posMs) / st.durMs : NAN, C_TEXT);
+    fmtDur(buf, sizeof buf, st.posMs);
+    text(px, my + 30, buf, F_MONO, C_MUTED, middle_left);
+    if (st.durMs) { fmtDur(buf, sizeof buf, st.durMs); text(M + lw - 24, my + 30, buf, F_MONO, C_MUTED, middle_right); }
   }
-  k.fillScreen(0);
-  if (png) deckHas[key] = k.drawPng(data, len, 0, 0, DECK_PX, DECK_PX);
-  else if (len == DECK_PX * DECK_PX * 3) {  // raw RGB888, row by row
-    for (int i = 0; i < DECK_PX * DECK_PX; i++, data += 3) k.drawPixel(i % DECK_PX, i / DECK_PX, lgfx::color888(data[0], data[1], data[2]));
-    deckHas[key] = true;
+
+  // the second stream
+  const int h1 = 152, h2 = 150, h3 = h - h1 - h2 - 24;
+  card(rx, TOP, rw, h1);
+  const int ix = rx + 18, iw = rw - 36;
+  if (j.nStreams < 2) {
+    label(ix, TOP + 24, "Other streams", C_MUTED);
+    text(ix, TOP + h1 / 2 + 10, "None", F_BODY, C_DIM, middle_left);
+  } else {
+    const JfStream& st = j.s[1];
+    const bool tc = !strcmp(st.method, "Transcode");
+    led(ix + 4, TOP + 24, tc ? C_CYAN : C_GREEN);
+    snprintf(buf, sizeof buf, "%s / %s", st.method, st.device);
+    char u[96];
+    textFit(ix + 18, TOP + 24, upcase(u, sizeof u, buf), iw - 18 - (j.nStreams > 2 ? 60 : 0), F_LABEL, C_MUTED, middle_left);
+    if (j.nStreams > 2) { snprintf(buf, sizeof buf, "+%d", j.nStreams - 2); label(ix + iw, TOP + 24, buf, C_TEXT, middle_right); }
+    drawPoster(poster(1, st.poster), ix, TOP + 44, 40, 60, nullptr, C_CARD);
+    textFit(ix + 54, TOP + 60, st.title, iw - 54, F_BODYB, C_TEXT, middle_left);
+    snprintf(buf, sizeof buf, *st.video ? "%s / %s" : "%s%s", st.video, st.user);
+    textFit(ix + 54, TOP + 88, buf, iw - 54, F_BODY, C_MUTED, middle_left);
+    meter(ix, TOP + h1 - 26, iw, 10, st.durMs ? float(st.posMs) / st.durMs : NAN, C_TEXT, 9);
+  }
+
+  // the server: the NAS's load (Glances) and what it sends
+  const int y2 = TOP + h1 + 12;
+  card(rx, y2, rw, h2);
+  label(ix, y2 + 24, "Server / " NAS_NAME, C_MUTED);
+  snprintf(buf, sizeof buf, s.nas && !isnan(d.nasCpu) ? "%.0f" : "--", d.nasCpu);
+  text(ix, y2 + 92, buf, F_MONOL, s.nas ? C_TEXT : C_DIM, baseline_left);
+  if (s.nas) text(ix + spr.textWidth(buf) + 6, y2 + 92, "% CPU", F_MONO, C_MUTED, baseline_left);
+  char rate[24];
+  fmtRate(rate, sizeof rate, s.nas ? d.nasTx : NAN);
+  snprintf(buf, sizeof buf, "%s out", rate);
+  text(ix + iw, y2 + 92, buf, F_MONO, C_TEXT, baseline_right);
+  meter(ix, y2 + h2 - 30, iw, 14, s.nas ? d.nasCpu / 100 : NAN, C_CYAN);
+
+  // the library
+  const int y3 = y2 + h2 + 12;
+  card(rx, y3, rw, h3);
+  label(ix, y3 + 24, "Library", C_MUTED);
+  const struct { int n; const char* l; } counts[3] = {{j.movies, "Movies"}, {j.shows, "Shows"}, {j.episodes, "Episodes"}};
+  for (int i = 0; i < 3; i++) {
+    const int cx = ix + i * (iw / 3);
+    if (counts[i].n >= 0) snprintf(buf, sizeof buf, counts[i].n >= 1000 ? "%d,%03d" : "%d", counts[i].n >= 1000 ? counts[i].n / 1000 : counts[i].n, counts[i].n % 1000);
+    else snprintf(buf, sizeof buf, "--");
+    text(cx, y3 + h3 - 52, buf, F_MONOM, C_TEXT, baseline_left);
+    label(cx, y3 + h3 - 26, counts[i].l, C_MUTED);
   }
 }
 
-static void drawDeck(const Status& s, const tm* clock) {
-  background(C_TEAL);
-  statusBar(clock, true, ICON_GRID_VIEW_FILL, C_TEAL, "Stream Deck", "Companion connected  /  swipe up for home", C_GREEN,
-            s.deck, *COMPANION_HOST ? "Companion not connected: is it running at " COMPANION_HOST "?"
-                                    : "Set COMPANION_HOST in config.h");
-  const int g = 10, x0 = (W - DECK_COLS * DECK_PX - (DECK_COLS - 1) * g) / 2, y0 = TOP + 2;
-  for (int i = 0; i < DECK_KEYS; i++) {
-    const int x = x0 + i % DECK_COLS * (DECK_PX + g), y = y0 + i / DECK_COLS * (DECK_PX + g);
-    uint32_t top = bgAt(y), bottom = bgAt(y + DECK_PX);
-    if (i == deckFlash) {  // tapped: a ring around the key for one frame (Companion's own pressed look follows)
-      top = bottom = mix(C_CYAN, C_BG, 0.6f);
-      spr.fillSmoothRoundRect(x - 5, y - 5, DECK_PX + 10, DECK_PX + 10, 22, top);
-    }
-    if (deckHas[i] && s.deck) {
-      deckImg[i].pushSprite(&spr, x, y);
-      roundCorners(x, y, DECK_PX, DECK_PX, 18, top, bottom);
-    } else {
-      spr.fillSmoothRoundRect(x, y, DECK_PX, DECK_PX, 18, C_CARD);
-    }
-    hit(x - g / 2, y - g / 2, DECK_PX + g, DECK_PX + g, ACT_DECK, i);  // gaps count: fingers are big
+// Recently added: two rows of seven posters, the newest three marked.
+static void drawJellyfinLatest(const Data& d, const Status& s) {
+  const Jellyfin& j = d.jf;
+  if (!j.nLatest) { centreNote(j.known ? "Nothing added yet" : s.wifi ? "Asking Jellyfin..." : "Waiting for Wi-Fi..."); return; }
+  const int pw = JF_POSTER_W, ph = JF_POSTER_H, gap = (BODY_W - 7 * pw) / 6;
+  for (int i = 0; i < j.nLatest; i++) {
+    const JfItem& it = j.latest[i];
+    const int x = M + i % 7 * (pw + gap), y = TOP + 8 + i / 7 * (ph + 58);
+    drawPoster(poster(JF_STREAMS + i, it.poster), x, y, pw, ph, nullptr, C_BG);
+    if (i < 3) spr.fillSmoothCircle(x + pw - 12, y + 12, 5, C_CYAN);
+    textFit(x, y + ph + 14, it.title, pw, F_BODY, C_TEXT, middle_left);
+    char u[40];
+    textFit(x, y + ph + 36, upcase(u, sizeof u, it.sub), pw, F_LABEL, C_MUTED, middle_left);
   }
-  deckFlash = -1;
+}
+
+static void drawJellyfin(const Data& d, const Status& s, const tm* clock) {
+  background();
+  const Jellyfin& j = d.jf;
+  char sub[24] = "";
+  if (j.nStreams) snprintf(sub, sizeof sub, j.nStreams == 1 ? "1 stream" : "%d streams", j.nStreams);
+  statusBar(clock, s.wifi, "", 0, "Jellyfin / " NAS_NAME, j.nStreams ? sub : nullptr, j.nStreams ? C_GREEN : 0,
+            s.jellyfin || !jfSetUp(j), *j.error ? j.error : "Offline");
+  static const char* const tabs[] = {"Now playing", "Recently added"};
+  dock(tabs, 2, jfTab, ACT_JFTAB);
+  if (!jfSetUp(j)) { centreNote("Set JELLYFIN_URL and JELLYFIN_KEY in config.h"); return; }
+  if (jfTab) drawJellyfinLatest(d, s);
+  else drawJellyfinPlaying(d, s);
+}
+
+// ---- Network ----
+static void fmtMB(char* v, size_t vn, const char*& unit, float mb) {
+  if (isnan(mb)) { snprintf(v, vn, "--"); unit = ""; }
+  else if (mb >= 1024) { snprintf(v, vn, mb >= 10240 ? "%.0f" : "%.1f", mb / 1024); unit = "GB"; }
+  else { snprintf(v, vn, "%.0f", mb); unit = "MB"; }
+}
+static void fmtCount(char* buf, size_t n, int v) {
+  if (v < 0) snprintf(buf, n, "--");
+  else if (v >= 1000000) snprintf(buf, n, "%d,%03d,%03d", v / 1000000, v / 1000 % 1000, v % 1000);
+  else if (v >= 1000) snprintf(buf, n, "%d,%03d", v / 1000, v % 1000);
+  else snprintf(buf, n, "%d", v);
+}
+
+// A reading module: its label, a big value with its unit, and optionally an LED meter or a line at the right.
+static void netTile(int x, int y, int w, int h, const char* lab, const char* v, const char* unit, float frac = NAN,
+                    uint32_t col = C_TEXT, const char* right = nullptr) {
+  card(x, y, w, h);
+  label(x + 16, y + 24, lab, C_MUTED);
+  const int base = isnan(frac) ? y + h - 20 : y + h - 40;
+  text(x + 16, base, v, F_MONOL, col, baseline_left);
+  if (*unit) text(x + 16 + spr.textWidth(v) + 6, base, unit, F_MONO, C_MUTED, baseline_left);
+  if (right) text(x + w - 16, base, right, F_MONO, C_MUTED, baseline_right);
+  if (!isnan(frac)) meter(x + 16, y + h - 26, w - 32, 10, frac, col, 13);
+}
+
+static void drawNetOverview(const NetStats& n, const Status& s) {
+  if (!*PIHOLE_URL && !n.piKnown) { centreNote("Set PIHOLE_URL (and PIHOLE_PASSWORD) in config.h"); return; }
+  const int tw = (BODY_W - 36) / 4, th = 116;
+  char a[24], b[24];
+  fmtCount(a, sizeof a, n.queries);
+  netTile(M, TOP, tw, th, "Queries today", a, "");
+  fmtCount(a, sizeof a, n.blocked);
+  snprintf(b, sizeof b, isnan(n.pctBlocked) ? "" : "%.1f%%", n.pctBlocked);
+  netTile(M + tw + 12, TOP, tw, th, "Blocked", a, b, isnan(n.pctBlocked) ? 0 : n.pctBlocked / 100, C_CYAN);
+  fmtCount(a, sizeof a, n.clients);
+  netTile(M + 2 * (tw + 12), TOP, tw, th, "Clients", a, n.clients >= 0 ? "active" : "");
+  // blocking, and the pause button
+  const int bx = M + 3 * (tw + 12);
+  card(bx, TOP, tw, th);
+  netBlocking = n.blocking;
+  led(bx + 20, TOP + 24, !s.pihole ? C_RED : n.blocking ? C_GREEN : C_AMBER);
+  if (n.blocking) snprintf(a, sizeof a, "Blocking");
+  else if (n.pausedS > 0) snprintf(a, sizeof a, "Paused / %d:%02d", n.pausedS / 60, n.pausedS % 60);
+  else snprintf(a, sizeof a, "Blocking off");
+  label(bx + 34, TOP + 24, a, C_MUTED);
+  const char* bl = n.blocking ? "PAUSE 5 MIN" : "RESUME";
+  spr.setFont(F_LABEL);
+  const int bw = spr.textWidth(bl) + 32, by = TOP + th - 56;
+  spr.fillSmoothRoundRect(bx + 16, by, bw, 40, 20, C_TRACK);
+  spr.fillSmoothRoundRect(bx + 17, by + 1, bw - 2, 38, 19, C_CARD);
+  text(bx + 16 + bw / 2, by + 20, bl, F_LABEL, C_TEXT, middle_center);
+  if (s.pihole) hit(bx, by - 8, tw, 56, ACT_NET, NET_PAUSE);
+
+  // 24 h of queries, allowed over blocked, in 30 minute bars
+  const int cy = TOP + th + 12, cw = 600, ch = STATS_BOTTOM - cy;
+  card(M, cy, cw, ch);
+  label(M + 16, cy + 24, "Queries / 24 h", C_MUTED);
+  int lx = M + cw - 16;
+  lx -= label(lx, cy + 24, "Blocked", C_MUTED, middle_right) + 8;
+  spr.fillRect(lx - 10, cy + 19, 10, 10, C_CYAN);
+  lx -= 28;
+  lx -= label(lx, cy + 24, "Allowed", C_MUTED, middle_right) + 8;
+  spr.fillRect(lx - 10, cy + 19, 10, 10, C_DIM);
+  const int bars = 48, gx = M + 16, gw = cw - 32, gy = cy + 50, gh = ch - 92, per = std::max(1, (n.nHist + bars - 1) / bars);
+  int tot[bars] = {}, blk[bars] = {}, mx = 1;
+  for (int i = 0; i < n.nHist; i++) {
+    const int k = bars - 1 - (n.nHist - 1 - i) / per;  // newest at the right
+    if (k < 0) continue;
+    tot[k] += n.histTotal[i];
+    blk[k] += n.histBlocked[i];
+  }
+  for (int k = 0; k < bars; k++) mx = std::max(mx, tot[k]);
+  for (int k = 0; k < bars; k++) {
+    const int x0 = gx + (gw + 3) * k / bars, x1 = gx + (gw + 3) * (k + 1) / bars - 3;
+    const int ht = tot[k] * gh / mx, hb = std::min(ht, blk[k] * gh / mx);
+    if (ht - hb > 0) spr.fillRect(x0, gy + gh - ht, x1 - x0, ht - hb, C_DIM);
+    if (hb > 0) spr.fillRect(x0, gy + gh - hb, x1 - x0, hb, C_CYAN);
+    if (!ht) spr.fillRect(x0, gy + gh - 2, x1 - x0, 2, C_TRACK);
+  }
+  label(gx, gy + gh + 20, "-24 h", C_DIM);
+  label(gx + gw / 2, gy + gh + 20, "-12 h", C_DIM, middle_center);
+  label(gx + gw, gy + gh + 20, "Now", C_DIM, middle_right);
+
+  // top lists
+  const int ox = M + cw + 12, ow = W - M - ox;
+  card(ox, cy, ow, ch);
+  int y = cy + 24;
+  auto list = [&](const char* title, const NetTop* t, int cnt, int maxRows) {
+    label(ox + 18, y, title, C_MUTED);
+    y += 30;
+    if (!cnt) { text(ox + 18, y, "None yet", F_BODY, C_DIM, middle_left); y += 28; }
+    for (int i = 0; i < std::min(cnt, maxRows); i++, y += 27) {
+      char c[16];
+      fmtCount(c, sizeof c, t[i].count);
+      text(ox + ow - 18, y, c, F_MONO, C_MUTED, middle_right);
+      spr.setFont(F_MONO);
+      textFit(ox + 18, y, t[i].name, ow - 54 - spr.textWidth(c), F_BODY, C_TEXT, middle_left);
+    }
+  };
+  list("Top blocked", n.topBlocked, n.nTopBlocked, 5);
+  y += 12;
+  list("Top clients", n.topClients, n.nTopClients, 4);
+}
+
+static void drawNetDevices(const NetStats& n, const Status& s) {
+  if (!*ROUTER_HOST && !n.routerKnown) { centreNote("Set ROUTER_HOST and ROUTER_PASSWORD in config.h"); return; }
+  const int tw = (BODY_W - 36) / 4, th = 96;
+  char v[16], r[24];
+  const char* unit;
+  fmtMB(v, sizeof v, unit, n.todayDownMB);
+  fmtRate(r, sizeof r, n.downBps);
+  netTile(M, TOP, tw, th, "Down today", v, unit, NAN, C_TEXT, isnan(n.downBps) ? nullptr : r);
+  fmtMB(v, sizeof v, unit, n.todayUpMB);
+  fmtRate(r, sizeof r, n.upBps);
+  netTile(M + tw + 12, TOP, tw, th, "Up today", v, unit, NAN, C_TEXT, isnan(n.upBps) ? nullptr : r);
+  snprintf(v, sizeof v, n.nDevs ? "%d" : "--", n.nWifi);
+  netTile(M + 2 * (tw + 12), TOP, tw, th, "Wi-Fi", v, n.nDevs ? "devices" : "");
+  snprintf(v, sizeof v, n.nDevs ? "%d" : "--", n.nWired);
+  netTile(M + 3 * (tw + 12), TOP, tw, th, "Wired", v, n.nDevs ? "devices" : "");
+
+  const int ty = TOP + th + 12, tb = STATS_BOTTOM - ty, x0 = M + 20, cw = BODY_W - 40;
+  card(M, ty, BODY_W, tb);
+  const int cols[5] = {x0, x0 + cw * 32 / 100, x0 + cw * 50 / 100, x0 + cw * 66 / 100, x0 + cw};
+  static const char* const heads[5] = {"Device", "IP", "Link", "Signal", "DNS today"};
+  for (int i = 0; i < 5; i++) label(cols[i], ty + 24, heads[i], C_MUTED, i == 4 ? middle_right : middle_left);
+  spr.drawFastHLine(M + 1, ty + 44, BODY_W - 2, C_LINE);
+  if (!n.nDevs) {
+    text(W / 2, ty + tb / 2 + 20, s.router ? "Asking the router..." : *n.routerError ? n.routerError : "Router offline",
+         F_STAT, C_DIM, middle_center);
+    return;
+  }
+  const int rows = 8, pages = (n.nDevs + rows - 1) / rows, rh = (tb - 52) / rows;
+  if (netPage >= pages) netPage = 0;
+  for (int k = 0; k < rows; k++) {
+    const int i = netPage * rows + k;
+    if (i >= n.nDevs) break;
+    const NetDev& d = n.dev[i];
+    const int y = ty + 48 + k * rh + rh / 2;
+    if (k) spr.drawFastHLine(M + 12, y - rh / 2, BODY_W - 24, C_TRACK);
+    textFit(cols[0], y, d.name, cols[1] - cols[0] - 16, F_BODY, C_TEXT, middle_left);
+    text(cols[1], y, d.ip, F_MONO, C_MUTED, middle_left);
+    const bool wired = !strcasecmp(d.link, "wired");
+    text(cols[2], y, wired ? "Wired" : !strcmp(d.link, "5GHz") ? "5 GHz" : !strcmp(d.link, "2.4GHz") ? "2.4 GHz" : d.link,
+         F_MONO, C_TEXT, middle_left);
+    if (d.signal >= 0) meter(cols[3], y - 5, 90, 10, d.signal / 100.0f, C_TEXT, 15);
+    else text(cols[3], y, "-", F_MONO, C_DIM, middle_left);
+    char c[16];
+    fmtCount(c, sizeof c, d.queries);
+    text(cols[4], y, d.queries ? c : "-", F_MONO, d.queries ? C_TEXT : C_DIM, middle_right);
+  }
+  if (pages > 1) hit(M, ty + 44, BODY_W, tb - 44, ACT_NET, NET_PAGE);  // a tap shows the next page
+}
+
+static void drawNetwork(const Data& d, const Status& s, const tm* clock) {
+  background();
+  const NetStats& n = d.net;
+  char sub[40] = "";
+  if (netTab) {
+    const int pages = (n.nDevs + 7) / 8;
+    if (pages > 1) snprintf(sub, sizeof sub, "%d devices / page %d of %d", n.nDevs, netPage % pages + 1, pages);
+    else if (n.nDevs) snprintf(sub, sizeof sub, "%d devices", n.nDevs);
+    statusBar(clock, s.wifi, "", 0, "Network / Router", *sub ? sub : nullptr, *sub ? C_GREEN : 0,
+              s.router || !*ROUTER_HOST, *n.routerError ? n.routerError : "Offline");
+  } else {
+    char sub[40];  // with two Pi-holes and one silent, say so: the numbers are then only half
+    snprintf(sub, sizeof sub, n.piUp < n.piN ? "%s / %d of %d answering" : "%s", n.blocking ? "Blocking on" : "Blocking paused",
+             n.piUp, n.piN);
+    statusBar(clock, s.wifi, "", 0, n.piN > 1 ? "Network / Pi-holes" : "Network / Pi-hole", n.piKnown ? sub : nullptr,
+              n.piKnown ? (n.blocking && n.piUp == n.piN ? C_GREEN : C_AMBER) : 0, s.pihole || !*PIHOLE_URL,
+              *n.piError ? n.piError : "Offline");
+  }
+  static const char* const tabs[] = {"Overview", "Devices"};
+  dock(tabs, 2, netTab, ACT_NETTAB);
+  if (netTab) drawNetDevices(n, s);
+  else drawNetOverview(n, s);
 }
 
 // ---------- weather radar: NOAA radar over an Esri dark gray map (radar.cpp downloads; the image work is here) ----------
@@ -1820,21 +2647,28 @@ static bool has(const char* s, const char* word) {  // case-insensitive; word in
   }
   return false;
 }
+enum { WX_STORM, WX_SNOW, WX_RAIN, WX_FOG, WX_PARTLY, WX_CLOUDY, WX_CLEAR };
+static int wxKind(const char* sky) {
+  if (has(sky, "thunder")) return WX_STORM;
+  if (has(sky, "snow") || has(sky, "flurr") || has(sky, "sleet") || has(sky, "ice")) return WX_SNOW;
+  if (has(sky, "rain") || has(sky, "shower") || has(sky, "drizzle")) return WX_RAIN;
+  if (has(sky, "fog") || has(sky, "haze") || has(sky, "smoke") || has(sky, "mist")) return WX_FOG;
+  if (has(sky, "partly") || has(sky, "mostly sunny") || has(sky, "mostly clear")) return WX_PARTLY;
+  if (has(sky, "cloud") || has(sky, "overcast")) return WX_CLOUDY;
+  return WX_CLEAR;
+}
 static const char* wxIcon(const char* sky, bool night, uint32_t& col) {
   const uint32_t sun = mix(C_AMBER, C_TEXT, 0.55f), moon = mix(C_VIOLET, C_TEXT, 0.4f);
   col = C_CYAN;
-  if (has(sky, "thunder")) { col = C_VIOLET; return ICON_THUNDERSTORM_FILL; }
-  if (has(sky, "snow") || has(sky, "flurr") || has(sky, "sleet") || has(sky, "ice")) return ICON_WEATHER_SNOWY_FILL;
-  if (has(sky, "rain") || has(sky, "shower") || has(sky, "drizzle")) return ICON_RAINY_FILL;
-  col = C_MUTED;
-  if (has(sky, "fog") || has(sky, "haze") || has(sky, "smoke") || has(sky, "mist")) return ICON_FOGGY_FILL;
-  if (has(sky, "partly") || has(sky, "mostly sunny") || has(sky, "mostly clear")) {
-    col = night ? moon : sun;
-    return night ? ICON_PARTLY_CLOUDY_NIGHT_FILL : ICON_PARTLY_CLOUDY_DAY_FILL;
+  switch (wxKind(sky)) {
+    case WX_STORM: col = C_VIOLET; return ICON_THUNDERSTORM_FILL;
+    case WX_SNOW: return ICON_WEATHER_SNOWY_FILL;
+    case WX_RAIN: return ICON_RAINY_FILL;
+    case WX_FOG: col = C_MUTED; return ICON_FOGGY_FILL;
+    case WX_PARTLY: col = night ? moon : sun; return night ? ICON_PARTLY_CLOUDY_NIGHT_FILL : ICON_PARTLY_CLOUDY_DAY_FILL;
+    case WX_CLOUDY: col = C_MUTED; return ICON_CLOUD_FILL;
+    default: col = night ? moon : sun; return night ? ICON_CLEAR_NIGHT_FILL : ICON_SUNNY_FILL;
   }
-  if (has(sky, "cloud") || has(sky, "overcast")) return ICON_CLOUD_FILL;
-  col = night ? moon : sun;
-  return night ? ICON_CLEAR_NIGHT_FILL : ICON_SUNNY_FILL;
 }
 
 // Top left, under the place: now (icon, temperature, sky, wind), then the next two forecast periods, then "no alerts"
@@ -1842,35 +2676,35 @@ static const char* wxIcon(const char* sky, bool night, uint32_t& col) {
 static void radarWeatherCard(int x, int y, const tm* clock) {
   if (!wx || !wx->have) return;
   const bool quiet = wx->alertsKnown && !wx->nAlerts;
-  const int w = 300, h = 140 + wx->nPeriods * 32 + (quiet ? 30 : 0) + 10;
-  spr.fillSmoothRoundRect(x, y, w, h, 20, C_BG);
+  const int w = 300, h = 132 + wx->nPeriods * 30 + (quiet ? 30 : 0) + 8;
+  card(x, y, w, h);
   char buf[96];
   uint32_t ic;
+  label(x + 18, y + 22, "Now", C_MUTED);
   const char* icon = wxIcon(wx->sky, clock && (clock->tm_hour < 6 || clock->tm_hour >= 19), ic);
-  text(x + 40, y + 42, icon, I_M, ic, middle_center);
+  text(x + w - 36, y + 54, icon, I_M, C_TEXT, middle_center);
   if (!isnan(wx->tempF)) snprintf(buf, sizeof buf, "%.0f" DEG, wx->tempF);
   else snprintf(buf, sizeof buf, "--");
-  text(x + 76, y + 42, buf, F_HUGE, C_TEXT, middle_left);
-  textFit(x + 20, y + 88, *wx->sky ? wx->sky : "No report", w - 40, F_BODY, C_TEXT, middle_left);
+  text(x + 18, y + 80, buf, F_MONOL, C_TEXT, baseline_left);
+  textFit(x + 18, y + 100, *wx->sky ? wx->sky : "No report", w - 36, F_BODY, C_TEXT, middle_left);
   int n = 0;
   if (!isnan(wx->windMph)) n += snprintf(buf, sizeof buf, wx->windMph < 1 ? "Calm" : "%s %.0f mph", wx->windDir, wx->windMph);
-  if (!isnan(wx->humidity)) snprintf(buf + n, sizeof buf - n, "%s%.0f%% humidity", n ? "  /  " : "", wx->humidity);
-  if (n || !isnan(wx->humidity)) textFit(x + 20, y + 114, buf, w - 40, F_SMALL, C_MUTED, middle_left);
-  spr.drawFastHLine(x + 20, y + 134, w - 40, C_GRID);
-  int ly = y + 156;
-  for (int i = 0; i < wx->nPeriods; i++, ly += 32) {
+  if (!isnan(wx->humidity)) snprintf(buf + n, sizeof buf - n, "%s%.0f%% hum", n ? " / " : "", wx->humidity);
+  char up[96];
+  if (n || !isnan(wx->humidity)) textFit(x + 18, y + 122, upcase(up, sizeof up, buf), w - 36, F_LABEL, C_MUTED, middle_left);
+  int ly = y + 154;
+  for (int i = 0; i < wx->nPeriods; i++, ly += 30) {
     const auto& p = wx->periods[i];
-    const char* pi = wxIcon(p.brief, has(p.name, "night"), ic);
-    text(x + 34, ly, pi, I_S, ic, middle_center);
-    if (p.pop >= 20) snprintf(buf, sizeof buf, "%s  /  %d%% rain", p.name, p.pop);
+    spr.drawFastHLine(x + 18, ly - 15, w - 36, C_GRID);
+    if (p.pop >= 20) snprintf(buf, sizeof buf, "%s / %d%% rain", p.name, p.pop);
     else snprintf(buf, sizeof buf, "%s", p.name);
-    textFit(x + 58, ly, buf, w - 58 - 70, F_SMALL, C_MUTED, middle_left);
+    textFit(x + 18, ly, upcase(up, sizeof up, buf), w - 36 - 60, F_LABEL, C_MUTED, middle_left);
     snprintf(buf, sizeof buf, "%d" DEG, p.temp);
-    text(x + w - 20, ly, buf, F_BODYB, C_TEXT, middle_right);
+    text(x + w - 18, ly, buf, F_MONO, C_TEXT, middle_right);
   }
   if (quiet) {
-    dot(x + 34, ly, C_GREEN);
-    text(x + 58, ly, "No NWS alerts", F_SMALL, C_MUTED, middle_left);
+    led(x + 22, ly, C_GREEN);
+    label(x + 36, ly, "No NWS alerts", C_MUTED);
   }
 }
 
@@ -1882,14 +2716,14 @@ static void radarAlertBanner(int x0, int x1, int y, const tm* clock) {
   fmtUntil(until, sizeof until, a.ends, clock);
   snprintf(buf, sizeof buf, "%s  %s", a.event, until);
   const int h = 44;
-  spr.fillSmoothRoundRect(x0, y, x1 - x0, h, h / 2, alertColor(a));
+  spr.fillSmoothRoundRect(x0, y, x1 - x0, h, 8, alertColor(a));
   text(x0 + 26, y + h / 2, ICON_WARNING_FILL, I_S, C_BG, middle_center);
   int mw = 0;  // "+1": the count of further alerts, pinned at the end so a long name can't push it off
   if (wx->nAlerts > 1) {
     snprintf(more, sizeof more, "+%d", wx->nAlerts - 1);
     spr.setFont(F_BODYB);
     mw = spr.textWidth(more) + 18;
-    spr.drawRoundRect(x1 - 38 - mw, y + 10, mw, h - 20, (h - 20) / 2, C_BG);
+    spr.drawRoundRect(x1 - 38 - mw, y + 10, mw, h - 20, 4, C_BG);
     text(x1 - 38 - mw / 2, y + h / 2, more, F_BODYB, C_BG, middle_center);
   }
   const int tw = x1 - x0 - 46 - 40 - (mw ? mw + 8 : 0);
@@ -1909,77 +2743,81 @@ static void drawRadarMap(const Status& s, const tm* clock) {
     const int hx = W / 2, hy = RADAR_H / 2;  // the location itself
     spr.fillSmoothCircle(hx, hy, 10, C_BG);
     spr.fillSmoothCircle(hx, hy, 7, C_TEXT);
-    for (int y = 0; y < 64; y++) spr.fillRectAlpha(0, y, W, 1, 235 - y * 235 / 64, C_BG);  // the status bar fades in
+    spr.fillRect(0, 0, W, SB_H, C_BG);  // the status line on black
+    spr.drawFastHLine(0, SB_H, W, C_LINE);
   } else {
     background(C_GREEN);
     text(W / 2, RADAR_H / 2, s.wifi ? "Loading radar..." : "Waiting for Wi-Fi...", F_STAT, C_DIM, middle_center);
   }
-  statusBar(clock, s.wifi, ICON_RADAR, C_GREEN, "Weather Radar", "", 0, s.radar, "OFFLINE  /  no radar from NOAA yet");
+  statusBar(clock, s.wifi, ICON_RADAR, C_GREEN, "Radar", settings.radarPlace, 0, s.radar, "No radar from NOAA yet");
 
   // Top left: the place, which opens the location sheet.
-  spr.setFont(F_BODYB);
-  const int cw = spr.textWidth(settings.radarPlace) + 92, ch = 44, cx = M, cy = TOP + 2;
-  spr.fillSmoothRoundRect(cx, cy, cw, ch, ch / 2, C_BG);
-  text(cx + 26, cy + ch / 2, ICON_LOCATION_ON_FILL, I_S, C_GREEN, middle_center);
-  text(cx + 46, cy + ch / 2, settings.radarPlace, F_BODYB, C_TEXT, middle_left);
-  text(cx + cw - 22, cy + ch / 2, ICON_CHEVRON_RIGHT, I_S, C_MUTED, middle_center);
+  char place[48];
+  upcase(place, sizeof place, settings.radarPlace);
+  spr.setFont(F_LABEL);
+  const int cw = spr.textWidth(place) + 76, ch = 44, cx = M, cy = TOP + 6;
+  card(cx, cy, cw, ch);
+  spr.fillSmoothCircle(cx + 20, cy + ch / 2, 3, C_CYAN);
+  text(cx + 34, cy + ch / 2, place, F_LABEL, C_TEXT, middle_left);
+  text(cx + cw - 20, cy + ch / 2, ICON_CHEVRON_RIGHT, I_S, C_MUTED, middle_center);
   hit(cx - 6, cy - 6, cw + 12, ch + 12, ACT_RADAR, R_SHEET);
 
   // Top right: zoom. Then the weather under the place and the most severe alert between them.
   static const char* const zoomL[N_RADAR_ZOOMS] = {"Local", "Regional", "Wide"};
   const int zw = 96, zx = W - M;
-  segmented(zx, cy + ch / 2, zoomL, N_RADAR_ZOOMS, settings.radarZoom, 0, zw, ACT_RADAR, C_BG, C_GREEN);
+  segmented(zx, cy + ch / 2, zoomL, N_RADAR_ZOOMS, settings.radarZoom, 0, zw, ACT_RADAR, C_CARD);
   radarWeatherCard(cx, cy + ch + 12, clock);
   radarAlertBanner(cx + cw + 14, zx - N_RADAR_ZOOMS * zw - 6 - 14, cy, clock);
 
   // The strip: the frame's time, latest or not, the loop's frames, the legend and credits.
-  spr.fillRect(0, RADAR_H, W, H - RADAR_H, mix(C_BG, 0x000000, 0.65f));
+  spr.fillRect(0, RADAR_H, W, H - RADAR_H, C_BG);
+  spr.drawFastHLine(0, RADAR_H, W, C_LINE);
   const int sy = RADAR_H + (H - RADAR_H) / 2;
   if (radarHave && radarT) {
     tm t = *localtime(&radarT);
     const char* ampm = fmtClock(buf, sizeof buf, &t);
-    if (ampm) { size_t n = strlen(buf); snprintf(buf + n, sizeof buf - n, " %s", ampm); }
-    text(20, sy, buf, F_TITLE, C_TEXT, middle_left);
+    text(20, sy + 10, buf, F_MONOM, C_TEXT, baseline_left);
+    if (ampm) label(24 + spr.textWidth(buf), sy + 4, ampm, C_MUTED);
   }
   if (radarHave) {
     const bool latest = radarFrame == radarFrames - 1;
-    pill(240, sy, latest ? "latest" : "past hour", latest ? C_GREEN : C_MUTED);
-    const int fx = 258, fw = W - 20 - 328 - fx, each = fw / std::max(radarFrames, 1);
-    for (int i = 0; i < radarFrames; i++)
-      spr.fillSmoothRoundRect(fx + i * each, sy - 4, each - 6, 8, 4, i == radarFrame ? C_TEXT : i < radarFrame ? C_DIM : C_TRACK);
+    label(150, sy, latest ? "Latest" : "Past hour", latest ? C_TEXT : C_MUTED);
+    const int fx = 270, fw = W - 24 - 308 - fx, n = std::max(radarFrames, 1);
+    for (int i = 0; i < radarFrames; i++) {  // a segment per frame: shown ones lit, the current one orange
+      const int x0 = fx + (fw + 4) * i / n, x1 = fx + (fw + 4) * (i + 1) / n - 4;
+      spr.fillRect(x0, sy - 7, x1 - x0, 14, i == radarFrame ? C_CYAN : i < radarFrame ? C_TEXT : C_TRACK);
+    }
   }
-  const int nd = sizeof DBZ / sizeof *DBZ, lw = 308, lx = W - 20 - lw, seg = lw / nd;
-  for (int i = 0; i < nd; i++) spr.fillRect(lx + i * seg, sy - 14, seg, 8, DBZ[i]);
-  text(lx, sy + 4, "light", F_SMALL, C_DIM);
-  text(lx + lw / 2, sy + 4, "NOAA  /  Esri, OSM", F_SMALL, C_DIM, top_center);
-  text(lx + nd * seg, sy + 4, "heavy", F_SMALL, C_DIM, top_right);
+  const int nd = sizeof DBZ / sizeof *DBZ, lw = 294, lx = W - 20 - lw, seg = (lw + 2) / nd;
+  for (int i = 0; i < nd; i++) spr.fillRect(lx + i * seg, sy - 16, seg - 2, 10, DBZ[i]);
+  label(lx, sy + 12, "Light", C_DIM);
+  label(lx + lw / 2, sy + 12, "NOAA / Esri, OSM", C_DIM, middle_center);
+  label(lx + lw, sy + 12, "Heavy", C_DIM, middle_right);
 }
 
 // The location sheet: type a US ZIP code on the keypad; radar.cpp looks it up and the map moves there.
 static void drawRadarSheet(const Status& s, const tm* clock) {
   background(C_GREEN);
-  statusBar(clock, s.wifi, "", C_GREEN, "Radar location", "US ZIP code  /  swipe or tap the arrow to go back", 0, true,
-            nullptr, true);
+  statusBar(clock, s.wifi, "", C_GREEN, "Radar location", "US ZIP code", 0, true, nullptr, true);
   hit(0, 0, 260, SB_H, ACT_RADAR, R_BACK);  // over the status bar's own back target, which only settings handle
   char buf[48];
 
   const int lw = 470, lx = M, ix = lx + 28;
   card(lx, TOP, lw, BOTTOM - TOP);
-  text(ix, TOP + 28, "NOW SHOWING", F_SMALL, C_DIM);
-  text(ix + 14, TOP + 82, ICON_LOCATION_ON_FILL, I_S, C_GREEN, middle_center);
-  textFit(ix + 38, TOP + 82, settings.radarPlace, lw - 66 - 38, F_BIG, C_TEXT, middle_left);
+  label(ix, TOP + 28, "Now showing", C_MUTED);
+  textFit(ix, TOP + 76, settings.radarPlace, lw - 56, F_BIG, C_TEXT, middle_left);
   snprintf(buf, sizeof buf, "ZIP %s", settings.radarZip);
-  text(ix + 38, TOP + 112, buf, F_BODY, C_MUTED);
+  label(ix, TOP + 116, buf, C_MUTED);
   spr.drawFastHLine(ix, TOP + 156, lw - 56, C_GRID);
 
-  text(ix, TOP + 182, "NEW ZIP CODE", F_SMALL, C_DIM);
+  label(ix, TOP + 186, "New ZIP code", C_MUTED);
   const int bw = 70, bh = 88, gap = 12, by = TOP + 214;
   const size_t n = strlen(radarEntry);
   for (int i = 0; i < 5; i++) {
     const int bx = ix + i * (bw + gap);
-    if (i == int(n)) spr.fillSmoothRoundRect(bx - 2, by - 2, bw + 4, bh + 4, 16, C_GREEN);  // the cursor
-    spr.fillSmoothRoundRect(bx, by, bw, bh, 14, field());
-    if (i < int(n)) { char d[2] = {radarEntry[i], 0}; text(bx + bw / 2, by + bh / 2, d, F_HUGE, C_TEXT, middle_center); }
+    spr.fillSmoothRoundRect(bx, by, bw, bh, 10, i == int(n) ? C_CYAN : C_LINE);  // the cursor: an orange border
+    spr.fillSmoothRoundRect(bx + 1 + (i == int(n)), by + 1 + (i == int(n)), bw - 2 - 2 * (i == int(n)), bh - 2 - 2 * (i == int(n)), 9, C_BLUE);
+    if (i < int(n)) { char d[2] = {radarEntry[i], 0}; text(bx + bw / 2, by + bh / 2, d, F_MONOL, C_TEXT, middle_center); }
   }
   const char* msg = radarLookup == RL_LOOKING  ? "Looking it up..."
                   : radarLookup == RL_NOTFOUND ? "No US location found for that ZIP"
@@ -1995,10 +2833,11 @@ static void drawRadarSheet(const Status& s, const tm* clock) {
   for (int i = 0; i < 12; i++) {
     const int kx = kx0 + i % 3 * (kw + 12), ky = TOP + i / 3 * (kh + 12);
     const uint8_t op = i == 9 ? R_DEL : i == 11 ? R_SAVE : uint8_t(R_DIGIT + (i == 10 ? 0 : i + 1));
-    spr.fillSmoothRoundRect(kx, ky, kw, kh, 20, op == R_SAVE && ready ? mix(C_GREEN, C_CARD, 0.3f) : C_CARD);
+    if (op == R_SAVE && ready) spr.fillSmoothRoundRect(kx, ky, kw, kh, 10, C_CYAN);
+    else card(kx, ky, kw, kh);
     if (op == R_DEL) text(kx + kw / 2, ky + kh / 2, ICON_BACKSPACE_FILL, I_M, C_MUTED, middle_center);
-    else if (op == R_SAVE) text(kx + kw / 2, ky + kh / 2, ICON_CHECK, I_M, ready ? C_TEXT : C_DIM, middle_center);
-    else text(kx + kw / 2, ky + kh / 2, keys[i], F_BIG, C_TEXT, middle_center);
+    else if (op == R_SAVE) text(kx + kw / 2, ky + kh / 2, ICON_CHECK, I_M, ready ? C_BG : C_DIM, middle_center);
+    else text(kx + kw / 2, ky + kh / 2, keys[i], F_MONOL, C_TEXT, middle_center);
     hit(kx, ky, kw, kh, ACT_RADAR, op);
   }
 }
@@ -2010,13 +2849,13 @@ static void drawRadarAlert(const Status& s, const tm* clock) {
   const uint32_t col = alertColor(a);
   char sub[80];
   if (wx->nAlerts > 1)
-    snprintf(sub, sizeof sub, "%d of %d  /  tap for the next  /  swipe or the arrow to go back", radarAlert + 1, wx->nAlerts);
+    snprintf(sub, sizeof sub, "%d of %d / tap for the next", radarAlert + 1, wx->nAlerts);
   else
-    snprintf(sub, sizeof sub, "%s  /  swipe or tap the arrow to go back", settings.radarPlace);
+    snprintf(sub, sizeof sub, "%s", settings.radarPlace);
   background(col, 0.2f);
   statusBar(clock, s.wifi, "", col, "Weather alert", sub, 0, true, nullptr, true);
 
-  spr.fillSmoothRoundRect(M, TOP, BODY_W, 120, 20, col);
+  spr.fillSmoothRoundRect(M, TOP, BODY_W, 120, 10, col);
   text(M + 64, TOP + 60, ICON_WARNING_FILL, I_L, C_BG, middle_center);
   textFit(M + 124, TOP + 44, a.event, BODY_W - 148, F_BIG, C_BG, middle_left);
   char until[40], buf[96];
@@ -2042,10 +2881,12 @@ static bool spArtHave = false;
 static LGFX_Sprite spThumb;  // the art at 72 px, for the launcher tile
 static bool spThumbHave = false;
 static uint32_t spTint = 0x283240;  // the album's colour for the background (RGB888, full strength)
+static uint32_t spArtGen = 0;       // counts new art, so the blurred backdrop knows when to rebuild
 static int8_t spCmd = -1, spFlash = -1;  // flash: the tapped control is drawn highlighted for one frame
 static int spArg = 0;
 // Screen-only controls (never sent as such): the volume slider, the sheets; library items and devices by index.
-enum : uint8_t { SPU_VOLUME_OPEN = 100, SPU_VOLUME_CLOSE, SPU_LIBRARY, SPU_DEVICES, SPU_SHEET_CLOSE, SPU_ITEM = 120,
+enum : uint8_t { SPU_LIBRARY = 102, SPU_DEVICES, SPU_SHEET_CLOSE,  // 102-104: ACT_SPTAB in uiTap uses the numbers
+                 SPU_ITEM = 120,
                  SPU_DEVICE = 140 };
 static SpotifyLibrary spLib;
 static SpotifyDevices spDevs;
@@ -2067,7 +2908,6 @@ void uiSpotifyCover(int i, const LGFX_Sprite& c) {
 }
 static bool spSetUp() { return *SPOTIFY_REFRESH || sp.active; }  // or the preview's sample state
 void uiSpotify(const Spotify& s) {
-  if (strcmp(s.id, sp.id)) spVolume = false;  // a new track: back to the buttons
   sp = s;
 }
 
@@ -2117,6 +2957,7 @@ void uiSpotifyArt(const LGFX_Sprite& art, uint32_t tint) {
   spArtHave = art.width() == SPOTIFY_ART && sizeSprite(spArt, SPOTIFY_ART, SPOTIFY_ART);
   if (spArtHave) memcpy(spArt.getBuffer(), const_cast<LGFX_Sprite&>(art).getBuffer(), size_t(SPOTIFY_ART) * SPOTIFY_ART * 2);
   spTint = spArtHave ? tint : 0x283240;
+  spArtGen++;
   spThumbHave = spArtHave && sizeSprite(spThumb, 72, 72);
   if (spThumbHave) spArt.pushRotateZoomWithAA(&spThumb, 36, 36, 0, 72.0f / SPOTIFY_ART, 72.0f / SPOTIFY_ART);
 }
@@ -2130,7 +2971,6 @@ bool uiTakeSpotify(uint8_t& cmd, int& arg) {
 }
 
 static void spotifyOp(uint8_t cmd, float at) {
-  if (cmd == SPU_VOLUME_OPEN || cmd == SPU_VOLUME_CLOSE) { spVolume = cmd == SPU_VOLUME_OPEN; return; }
   if (cmd == SPU_LIBRARY || cmd == SPU_DEVICES) { spSheet = cmd; return; }
   if (cmd == SPU_SHEET_CLOSE) { spSheet = 0; return; }
   int arg = 0;
@@ -2148,47 +2988,29 @@ static void spotifyOp(uint8_t cmd, float at) {
   spArg = arg;
 }
 
-static void appIcon(int x, int y, const char* icon, uint32_t c) { text(x + 32, y + 32, icon, I_L, c, middle_center); }  // 64 px square
 
 static void fmtMs(char* buf, size_t n, uint32_t ms) { snprintf(buf, n, "%u:%02u", unsigned(ms / 60000), unsigned(ms / 1000 % 60)); }
 
-// Laid out like Spotify's Car Thing: no header or cards; the album's colour as a dark gradient behind everything,
-// big art beside a big title, a thin full-width progress bar, and a strip of large buttons along the bottom.
-constexpr int SP_ART_X = 40, SP_ART_Y = 36, SP_BAR_Y = 500, SP_STRIP_Y = 508;
-
-// ---- the library and devices sheets ----
-// Laid out like the Car Thing's browse screens: black behind, a row of tabs across the top (the current one white
-// over a green underline), the green note at the right back to the player, then big covers or a list in big type.
-static void spotifyNav(uint8_t sel) {
-  spr.fillScreen(mix(C_BG, 0x000000, 0.55f));
-  const struct { const char* icon; const char* label; uint8_t op; } tabs[2] = {
-      {ICON_LIBRARY_MUSIC_FILL, "Your Library", SPU_LIBRARY}, {ICON_SPEAKER_GROUP_FILL, "Devices", SPU_DEVICES}};
-  int x = 32;
-  for (const auto& t : tabs) {
-    const bool on = t.op == sel;
-    const uint32_t c = on ? C_TEXT : C_DIM;
-    text(x + 14, 34, t.icon, I_S, c, middle_center);
-    text(x + 38, 34, t.label, F_TITLE, c, middle_left);
-    const int w = 38 + spr.textWidth(t.label);
-    if (on) spr.fillRect(x, 56, w, 4, C_GREEN);
-    hit(x - 12, 0, w + 24, 68, ACT_SPOTIFY, t.op);
-    x += w + 40;
-  }
-  text(W - 44, 34, ICON_MUSIC_NOTE, I_M, C_GREEN, middle_center);  // back to the player
-  hit(W - 100, 0, 100, 68, ACT_SPOTIFY, SPU_SHEET_CLOSE);
+// The status line and the dock (Now playing / Library / Devices), shared by the player and its two sheets.
+static void spotifyChrome(const Status& s, const tm* clock, int tab) {
+  background();
+  const bool live = spSetUp() && sp.active && !*sp.error;
+  statusBar(clock, s.wifi, "", 0, "Spotify", live ? sp.device : nullptr, 0, true, nullptr);
+  static const char* const tabs[] = {"Now playing", "Library", "Devices"};
+  dock(tabs, 3, tab, ACT_SPTAB);
 }
 
-static void drawSpotifyLibrary(const Status& s) {
-  spotifyNav(SPU_LIBRARY);
+// ---- the library and devices sheets ----
+static void drawSpotifyLibrary(const Status& s, const tm* clock) {
+  spotifyChrome(s, clock, 1);
   if (!spLib.known) {
-    text(W / 2, H / 2, s.wifi ? "Loading your library..." : "Waiting for Wi-Fi...", F_STAT, C_DIM, middle_center);
+    text(W / 2, (TOP + STATS_BOTTOM) / 2, s.wifi ? "Loading your library..." : "Waiting for Wi-Fi...", F_STAT, C_DIM, middle_center);
     return;
   }
-  const uint32_t under = mix(C_BG, 0x000000, 0.55f);
-  const int x0 = 32, gap = (W - 2 * x0 - 6 * SPOTIFY_COVER) / 5;
+  const int x0 = M + 4, gap = (BODY_W - 8 - 6 * SPOTIFY_COVER) / 5;
   for (int row = 0; row < 2; row++) {
-    const int y0 = 80 + row * 246, n = row ? spLib.nLists : spLib.nRecent, base = row ? SPOTIFY_RECENT : 0;
-    text(x0, y0, row ? "Your playlists" : "Jump back in", F_BODYB, C_MUTED);
+    const int y0 = TOP + 12 + row * 236, n = row ? spLib.nLists : spLib.nRecent, base = row ? SPOTIFY_RECENT : 0;
+    label(x0, y0, row ? "Your playlists" : "Jump back in", C_MUTED);
     if (!n) {
       const char* e = spLib.error[row];
       text(x0, y0 + 40, *e ? e : row ? "No playlists yet" : "Nothing played recently", F_BODY, *e ? C_AMBER : C_DIM);
@@ -2196,246 +3018,287 @@ static void drawSpotifyLibrary(const Status& s) {
         text(x0, y0 + 70, "Re-run tools/spotify_auth.py: the login needs the library permissions", F_BODY, C_MUTED);
     }
     for (int k = 0; k < n; k++) {
-      const int i = base + k, x = x0 + k * (SPOTIFY_COVER + gap), y = y0 + 28;
+      const int i = base + k, x = x0 + k * (SPOTIFY_COVER + gap), y = y0 + 18;
       if (spCoverHave[i]) {
         spCovers[i].pushSprite(&spr, x, y);
-        roundCorners(x, y, SPOTIFY_COVER, SPOTIFY_COVER, 8, under);
+        roundCorners(x, y, SPOTIFY_COVER, SPOTIFY_COVER, 8, C_BG);
       } else {
-        spr.fillSmoothRoundRect(x, y, SPOTIFY_COVER, SPOTIFY_COVER, 8, C_CARD);
+        card(x, y, SPOTIFY_COVER, SPOTIFY_COVER);
         const bool liked = !strcmp(spLib.item[i].name, "Liked Songs");
         text(x + SPOTIFY_COVER / 2, y + SPOTIFY_COVER / 2, liked ? ICON_FAVORITE_FILL : ICON_MUSIC_NOTE, I_M,
-             liked ? C_GREEN : C_DIM, middle_center);
+             liked ? C_CYAN : C_DIM, middle_center);
       }
-      textFit(x, y + SPOTIFY_COVER + 12, spLib.item[i].name, SPOTIFY_COVER, F_BODYB, C_TEXT);
-      textFit(x, y + SPOTIFY_COVER + 36, spLib.item[i].sub, SPOTIFY_COVER, F_BODY, C_DIM);
+      textFit(x, y + SPOTIFY_COVER + 10, spLib.item[i].name, SPOTIFY_COVER, F_BODYB, C_TEXT);
+      char sub[64];
+      textFit(x, y + SPOTIFY_COVER + 44, upcase(sub, sizeof sub, spLib.item[i].sub), SPOTIFY_COVER, F_LABEL, C_MUTED, middle_left);
       hit(x - gap / 2, y - 6, SPOTIFY_COVER + gap, SPOTIFY_COVER + 64, ACT_SPOTIFY, SPU_ITEM + i);
     }
   }
 }
 
-static void drawSpotifyDevices(const Status& s) {
-  spotifyNav(SPU_DEVICES);
+static void drawSpotifyDevices(const Status& s, const tm* clock) {
+  spotifyChrome(s, clock, 2);
   if (!spDevs.known || !spDevs.n) {
-    text(W / 2, H / 2, !spDevs.known ? "Looking for devices..." : "No devices: open Spotify on a phone, PC or speaker",
+    text(W / 2, (TOP + STATS_BOTTOM) / 2, !spDevs.known ? "Looking for devices..." : "No devices: open Spotify on a phone, PC or speaker",
          F_STAT, C_DIM, middle_center);
     return;
   }
-  const int x0 = 32, top = 92, rh = std::min(104, (H - top - 8) / spDevs.n);
+  const int rh = std::min(96, (STATS_BOTTOM - TOP + 12) / spDevs.n);
   for (int i = 0; i < spDevs.n; i++) {
     const SpotifyDevice& d = spDevs.d[i];
-    const int y = top + i * rh, cy = y + rh / 2, ts = std::min(80, rh - 16);
+    const int y = TOP + i * rh, h = rh - 12, cy = y + h / 2;
     const char* icon = !strcmp(d.type, "Computer") ? ICON_COMPUTER_FILL : !strcmp(d.type, "Smartphone") ? ICON_SMARTPHONE_FILL
                      : !strcmp(d.type, "Speaker") ? ICON_SPEAKER_FILL : !strcmp(d.type, "TV") ? ICON_TV_FILL : ICON_DEVICES_FILL;
-    spr.fillSmoothRoundRect(x0, cy - ts / 2, ts, ts, 8, d.active ? mix(C_GREEN, C_CARD, 0.22f) : C_CARD);
-    text(x0 + ts / 2, cy, icon, I_M, d.active ? C_GREEN : C_MUTED, middle_center);
-    textFit(x0 + ts + 24, cy - 16, d.name, W - x0 - ts - 24 - 160, F_BIG, d.active ? C_GREEN : C_TEXT, middle_left);
-    char buf[48];
-    snprintf(buf, sizeof buf, d.volume >= 0 ? "%s%s  /  volume %d%%" : "%s%s", d.active ? "Playing  /  " : "", d.type, d.volume);
-    text(x0 + ts + 24, cy + 20, buf, F_STAT, C_DIM, middle_left);
-    if (!d.active) {
-      text(W - 56, cy, ICON_PLAY_ARROW_FILL, I_M, C_MUTED, middle_center);
-      hit(0, y, W, rh, ACT_SPOTIFY, SPU_DEVICE + i);  // tap: play here
+    card(M, y, BODY_W, h);
+    text(M + 44, cy, icon, I_M, d.active ? C_TEXT : C_MUTED, middle_center);
+    textFit(M + 88, cy - 12, d.name, BODY_W - 88 - 160, F_TITLE, C_TEXT, middle_left);
+    char buf[64];
+    snprintf(buf, sizeof buf, d.volume >= 0 ? "%s / volume %d%%" : "%s", d.type, d.volume);
+    label(M + 88, cy + 18, buf, C_MUTED);
+    if (d.active) {
+      const int w = label(M + BODY_W - 24, cy, "Playing", C_TEXT, middle_right);
+      led(M + BODY_W - 24 - w - 14, cy, C_GREEN);
+    } else {
+      label(M + BODY_W - 24, cy, "Play here", C_MUTED, middle_right);
+      hit(M, y, BODY_W, h, ACT_SPOTIFY, SPU_DEVICE + i);
     }
   }
 }
 
+// The player: the art on the left; at the right the track, its progress (tap or drag to seek), the transport and the
+// volume (drag). spotify.cpp polls the Web API and applies each control to its copy of the state at once.
 static void drawSpotify(const Status& s, const tm* clock) {
-  if (spSheet == SPU_LIBRARY) { drawSpotifyLibrary(s); return; }
-  if (spSheet == SPU_DEVICES) { drawSpotifyDevices(s); return; }
-  // Background: the tint darkened (its brightest channel at ~82 of 255, so white text keeps its contrast), fading
-  // darker toward the bottom; scaled by the palette, so night mode dims it too.
-  uint32_t top, bottom;
-  {
-    int r = spTint >> 16 & 255, g = spTint >> 8 & 255, b = spTint & 255, mx = std::max({r, g, b, 1});
-    float k = std::min(1.0f, 82.0f / mx) * palK;
-    top = uint32_t(r * k) << 16 | uint32_t(g * k) << 8 | uint32_t(b * k);
-    bottom = mix(top, 0x000000, 0.35f);
-  }
-  auto bgAt = [&](int y) { return mix(top, bottom, 1 - float(y) / H); };
-  static Gradient bg;  // dithered and cached per album: a plain gradient this dark bands visibly
-  gradient(bg, top, bottom, 1.0f);
-
-  // Art with a soft shadow, rounded at the corners.
-  const int A = SPOTIFY_ART;
-  const uint32_t shadow = mix(bgAt(SP_ART_Y + A), 0x000000, 0.4f);
-  spr.fillSmoothRoundRect(SP_ART_X - 2, SP_ART_Y + 6, A + 4, A + 6, 14, mix(bgAt(SP_ART_Y + A), 0x000000, 0.7f));
-  spr.fillSmoothRoundRect(SP_ART_X, SP_ART_Y + 3, A, A + 2, 12, shadow);
-  if (spArtHave && sp.active) spArt.pushSprite(&spr, SP_ART_X, SP_ART_Y);
-  else {
-    spr.fillRect(SP_ART_X, SP_ART_Y, A, A, mix(0xFFFFFF, top, 0.08f));
-    text(SP_ART_X + A / 2, SP_ART_Y + A / 2, ICON_MUSIC_NOTE, I_L, mix(C_TEXT, top, 0.35f), middle_center);
-  }
-  roundCorners(SP_ART_X, SP_ART_Y, A, A, 10, bgAt(SP_ART_Y), shadow);
-
-  // Text, centred on the art's height: album (faded), title (huge, up to two lines), artist, then where it plays
-  // (or why it can't: amber).
+  if (spSheet == SPU_LIBRARY) { drawSpotifyLibrary(s, clock); return; }
+  if (spSheet == SPU_DEVICES) { drawSpotifyDevices(s, clock); return; }
+  spotifyChrome(s, clock, 0);
+  const int A = SPOTIFY_ART, ax = M, ay = TOP + (STATS_BOTTOM - TOP - A) / 2;
   const bool setUp = spSetUp(), track = setUp && sp.active;
-  const int tx = SP_ART_X + A + 44, tw = W - 40 - tx;
-  const char* title = !setUp ? "Not set up yet" : sp.active ? sp.title : "Nothing playing";
-  spr.setFont(F_HUGE);
-  const int lines = spr.textWidth(title) > tw ? 2 : 1;
-  char status[96];
-  uint32_t statusCol = mix(C_TEXT, top, 0.55f);
-  if (!setUp) snprintf(status, sizeof status, "Add the SPOTIFY_ values to config.h: see the README");
-  else if (*sp.error) { snprintf(status, sizeof status, "%s", sp.error); statusCol = C_AMBER; }
-  else if (!s.wifi) { snprintf(status, sizeof status, "Waiting for Wi-Fi..."); statusCol = C_AMBER; }
-  else if (!s.spotify) snprintf(status, sizeof status, "Connecting to Spotify...");
-  else if (sp.active) snprintf(status, sizeof status, "%s on %s", sp.playing ? "Playing" : "Paused", sp.device);
-  else snprintf(status, sizeof status, "Play something from your library, or on one of your devices");
-  int y = SP_ART_Y + (A - ((track ? 38 : 0) + lines * 58 + (track ? 40 : 0) + 34)) / 2;
-  if (track) { textFit(tx, y, sp.album, tw, F_TITLE, mix(C_TEXT, top, 0.7f)); y += 38; }
-  y = wrapText(tx, y, tw, y + lines * 58, title, F_HUGE, C_TEXT, 58, 0);
-  if (track) { textFit(tx, y + 4, sp.artist, tw, F_STAT, mix(C_TEXT, top, 0.9f)); y += 40; }
-  textFit(tx, y + 10, status, tw, F_BODY, statusCol);
+  if (spArtHave && track) {
+    spArt.pushSprite(&spr, ax, ay);
+    roundCorners(ax, ay, A, A, 10, C_BG);
+  } else {
+    card(ax, ay, A, A);
+    text(ax + A / 2, ay + A / 2, ICON_MUSIC_NOTE, I_L, C_DIM, middle_center);
+  }
+
+  const int tx = ax + A + 36, tw = W - M - 8 - tx;
+  char buf[96];
+  uint32_t sc = C_GREEN;
+  if (!setUp) { snprintf(buf, sizeof buf, "Not set up: add the SPOTIFY_ values to config.h"); sc = C_AMBER; }
+  else if (*sp.error) { snprintf(buf, sizeof buf, "%s", sp.error); sc = C_AMBER; }
+  else if (!s.wifi) { snprintf(buf, sizeof buf, "Waiting for Wi-Fi"); sc = C_AMBER; }
+  else if (!s.spotify) { snprintf(buf, sizeof buf, "Connecting to Spotify"); sc = C_DIM; }
+  else if (sp.active) { snprintf(buf, sizeof buf, "%s / %s", sp.playing ? "Now playing" : "Paused", sp.device); sc = sp.playing ? C_GREEN : C_DIM; }
+  else { snprintf(buf, sizeof buf, "Nothing playing"); sc = C_DIM; }
+  char up[96];
+  led(tx + 4, ay + 14, sc);
+  textFit(tx + 18, ay + 14, upcase(up, sizeof up, buf), tw - 18, F_LABEL, sc == C_AMBER ? C_AMBER : C_MUTED, middle_left);
   if (!track) {  // start something: the library, or a device to play on
-    spVolume = false;
+    text(tx, ay + 52, setUp ? "Pick something to play" : "Spotify", F_HUGE, C_TEXT);
     if (setUp) {
-      const struct { const char* icon; const char* label; uint8_t op; } btn[2] = {
-          {ICON_LIBRARY_MUSIC_FILL, "Library", SPU_LIBRARY}, {ICON_SPEAKER_GROUP_FILL, "Devices", SPU_DEVICES}};
+      const char* const opts[2] = {"Library", "Devices"};
       for (int i = 0; i < 2; i++) {
-        const int bx = tx + i * 196, by = SP_ART_Y + A - 64, bw = 180, bh = 60;
-        spr.fillSmoothRoundRect(bx, by, bw, bh, bh / 2, mix(C_TEXT, top, 0.16f));
-        text(bx + 38, by + bh / 2, btn[i].icon, I_M, C_TEXT, middle_center);
-        text(bx + 66, by + bh / 2, btn[i].label, F_BODYB, C_TEXT, middle_left);
-        hit(bx, by, bw, bh, ACT_SPOTIFY, btn[i].op);
+        const int bx = tx + i * 176, by = ay + 160, bw = 160, bh = 48;
+        spr.fillSmoothRoundRect(bx, by, bw, bh, bh / 2, C_LINE);
+        spr.fillSmoothRoundRect(bx + 1, by + 1, bw - 2, bh - 2, bh / 2 - 1, C_BLUE);
+        label(bx + bw / 2, by + bh / 2, opts[i], C_TEXT, middle_center);
+        hit(bx, by, bw, bh, ACT_SPOTIFY, i ? SPU_DEVICES : SPU_LIBRARY);
       }
     }
     spFlash = -1;
     return;
   }
+  spr.setFont(F_HUGE);
+  const int lines = spr.textWidth(sp.title) > tw ? 2 : 1;
+  int y = wrapText(tx, ay + 40, tw, ay + 40 + lines * 58, sp.title, F_HUGE, C_TEXT, 58, 0);
+  snprintf(buf, sizeof buf, "%s / %s", sp.artist, sp.album);
+  textFit(tx, y + 18, buf, tw, F_STAT, C_MUTED, middle_left);
 
-  // Progress: a thin full-width bar (tap or drag to seek), the times just above its ends.
-  char buf[24];
-  const uint32_t white = C_TEXT, faded = mix(C_TEXT, top, 0.55f);
-  fmtMs(buf, sizeof buf, sp.progressMs);
-  text(16, SP_BAR_Y - 8, buf, F_SMALL, faded, bottom_left);
-  fmtMs(buf, sizeof buf, sp.durationMs);
-  text(W - 16, SP_BAR_Y - 8, buf, F_SMALL, faded, bottom_right);
+  // Progress: a meter with the times under its ends.
+  const int py = ay + 236;
   const float f = sp.durationMs ? clampf(float(sp.progressMs) / sp.durationMs, 0, 1) : 0;
-  spr.fillRect(0, SP_BAR_Y - 2, W, 5, mix(white, bottom, 0.22f));
-  spr.fillRect(0, SP_BAR_Y - 2, int(W * f), 5, white);
-  hit(-12, SP_BAR_Y - 30, W + 24, 38, ACT_SPOTIFY, SP_SEEK);  // 12 px to spare each side, as uiTap expects
+  meter(tx, py, tw, 14, f, C_TEXT, 10);
+  hit(tx - 12, py - 22, tw + 24, 58, ACT_SPOTIFY, SP_SEEK);  // 12 px to spare each side, as uiTap expects
+  fmtMs(buf, sizeof buf, sp.progressMs);
+  label(tx, py + 34, buf, C_MUTED);
+  fmtMs(buf, sizeof buf, sp.durationMs);
+  label(tx + tw, py + 34, buf, C_MUTED, middle_right);
 
-  // The strip: seven big buttons, or the volume slider.
-  spr.fillRect(0, SP_STRIP_Y, W, H - SP_STRIP_Y, mix(bottom, 0x000000, 0.4f));
-  const int sy = SP_STRIP_Y + (H - SP_STRIP_Y) / 2;
-  if (spVolume) {
-    text(70, sy, ICON_VOLUME_UP_FILL, I_M, white, middle_center);
-    const int vx = 130, vw = W - 130 - 260, v = std::max(sp.volume, 0);
-    spr.fillSmoothRoundRect(vx, sy - 4, vw, 8, 4, mix(white, bottom, 0.22f));
-    spr.fillSmoothRoundRect(vx, sy - 4, std::max(8, vw * v / 100), 8, 4, white);
-    spr.fillSmoothCircle(vx + vw * v / 100, sy, 13, white);
-    hit(vx - 12, SP_STRIP_Y, vw + 24, H - SP_STRIP_Y, ACT_SPOTIFY, SP_VOLUME);
-    snprintf(buf, sizeof buf, "%d%%", v);
-    text(W - 150, sy, buf, F_STAT, white, middle_right);
-    text(W - 70, sy, ICON_CLOSE, I_M, white, middle_center);
-    hit(W - 140, SP_STRIP_Y, 140, H - SP_STRIP_Y, ACT_SPOTIFY, SPU_VOLUME_CLOSE);
-    spFlash = -1;
-    return;
-  }
-  const struct { const char* icon; uint8_t cmd; bool on, dim; } b[9] = {
-      {ICON_LIBRARY_MUSIC_FILL, SPU_LIBRARY, false, false},
+  // Transport: like, shuffle, previous, play/pause (the big lit one), next, repeat.
+  const int by = py + 96;
+  const struct { const char* icon; uint8_t cmd; bool on, dim; } b[6] = {
       {sp.liked ? ICON_FAVORITE_FILL : ICON_FAVORITE, SP_LIKE, sp.liked, !*sp.id},
       {ICON_SHUFFLE, SP_SHUFFLE, sp.shuffle, false},
       {ICON_SKIP_PREVIOUS_FILL, SP_PREV, false, false},
       {sp.playing ? ICON_PAUSE_FILL : ICON_PLAY_ARROW_FILL, SP_PLAY, false, false},
       {ICON_SKIP_NEXT_FILL, SP_NEXT, false, false},
-      {sp.repeat == 2 ? ICON_REPEAT_ONE : ICON_REPEAT, SP_REPEAT, sp.repeat > 0, false},
-      {ICON_VOLUME_UP_FILL, SPU_VOLUME_OPEN, false, !sp.canVolume || sp.volume < 0},  // most phones: fixed
-      {ICON_SPEAKER_GROUP_FILL, SPU_DEVICES, false, false}};
-  for (int i = 0; i < 9; i++) {
-    const int cx = W * (2 * i + 1) / 18;
-    if (spFlash == b[i].cmd || (b[i].cmd == SP_PLAY && spFlash == SP_PAUSE))
-      spr.fillSmoothCircle(cx, sy, 38, mix(white, bottom, 0.2f));
-    text(cx, sy, b[i].icon, I_M, b[i].dim ? mix(white, bottom, 0.35f) : b[i].on ? C_GREEN : white, middle_center);
-    if (b[i].on && b[i].cmd != SP_LIKE) dot(cx, sy + 30, C_GREEN);
-    if (!b[i].dim) hit(cx - W / 18, SP_STRIP_Y, W / 9, H - SP_STRIP_Y, ACT_SPOTIFY, b[i].cmd);
+      {sp.repeat == 2 ? ICON_REPEAT_ONE : ICON_REPEAT, SP_REPEAT, sp.repeat > 0, false}};
+  const int step = tw / 6;
+  for (int i = 0; i < 6; i++) {
+    const int cx = tx + step * i + step / 2;
+    const bool play = b[i].cmd == SP_PLAY, flash = spFlash == b[i].cmd || (play && spFlash == SP_PAUSE);
+    const int r = play ? 36 : 28;
+    spr.fillSmoothCircle(cx, by, r, play ? C_TEXT : C_LINE);
+    spr.fillSmoothCircle(cx, by, r - 1, play ? (flash ? C_MUTED : C_TEXT) : flash ? C_TRACK : C_BLUE);
+    text(cx, by, b[i].icon, I_M, play ? C_BG : b[i].dim ? C_DIM : b[i].on ? C_CYAN : C_TEXT, middle_center);
+    if (!b[i].dim) hit(cx - step / 2, by - 40, step, 80, ACT_SPOTIFY, b[i].cmd);
   }
+
+  // Volume: a meter to drag (most phones have fixed volume: dimmed then).
+  const int vy = by + 70, v = std::max(sp.volume, 0);
+  const bool canVol = sp.canVolume && sp.volume >= 0;
+  label(tx, vy + 7, "Vol", C_MUTED);
+  meter(tx + 54, vy, tw - 54 - 54, 14, canVol ? v / 100.0f : 0, canVol ? C_TEXT : C_DIM, 10);
+  snprintf(buf, sizeof buf, canVol ? "%d" : "--", v);
+  label(tx + tw, vy + 7, buf, canVol ? C_TEXT : C_DIM, middle_right);
+  if (canVol) hit(tx + 54 - 12, vy - 20, tw - 108 + 24, 54, ACT_SPOTIFY, SP_VOLUME);
   spFlash = -1;
 }
 
-// Home screen (swipe up from anywhere): a big clock, then a tile per app with live lines: two wide tiles over three.
+// Home (swipe up from anywhere, or the dock's Home button): the date, a big clock, the weather and a systems list on
+// the left; a live module per app on the right, two columns of three.
 static void drawLauncher(const Data& d, const Status& s, const tm* t) {
-  background(C_BLUE);
-  gear(W - 34, 30, C_MUTED);
-  hit(W - 80, 0, 80, 64, ACT_SETTINGS, 0);
+  background();
+  statusBar(t, s.wifi, "", 0, "ServerPanel", nullptr, 0, true, "", false, true, ICON_SETTINGS_FILL);
+  char buf[64];
+  const int lx = 28;
   if (t) {
-    char buf[32];
+    strftime(buf, sizeof buf, "%A / %d %b", t);
+    label(lx, 74, buf, C_MUTED);
     const char* ampm = fmtClock(buf, sizeof buf, t);
-    spr.setFont(F_XL);
-    const int tw = spr.textWidth(buf);
-    spr.setFont(F_TITLE);
-    const int aw = ampm ? spr.textWidth(ampm) + 12 : 0, x0 = (W - tw - aw) / 2;
-    text(x0, 146, buf, F_XL, C_TEXT, baseline_left);
-    if (ampm) text(x0 + tw + 12, 146, ampm, F_TITLE, C_MUTED, baseline_left);
-    strftime(buf, sizeof buf, "%A, %B %d", t);
-    text(W / 2, 184, buf, F_STAT, C_MUTED, middle_center);
+    text(lx - 6, 222, buf, F_XL, C_TEXT, baseline_left);
+    if (ampm) label(lx + spr.textWidth(buf) + 4, 214, ampm, C_MUTED);
   }
-  const bool spOn = spSetUp();
-  const int th = 150;
-  for (int i = 0; i < 5; i++) {
-    const int row = i >= 2, cols = row ? 3 : 2, tw = (BODY_W - (cols - 1) * GAP) / cols;
-    const int x = M + (row ? i - 2 : i) * (tw + GAP), y = 228 + row * (th + GAP), tx = x + 120, cy = y + th / 2;
-    static const uint8_t ids[5] = {FN_STATS, FN_RADAR, FN_SPOTIFY, FN_MACRO, FN_DECK};
-    const uint8_t id = ids[i];
-    card(x, y, tw, th);
-    hit(x, y, tw, th, ACT_APP, id);
-    // The icon in a soft circle of its colour (Spotify: the album art, once there is some).
-    struct { const char* icon; uint32_t col; const char* name; } a[] = {
-        {ICON_DNS_FILL, C_CYAN, "Server Stats"}, {ICON_RADAR, C_GREEN, "Weather Radar"},
-        {ICON_MUSIC_NOTE, C_VIOLET, "Spotify"}, {ICON_KEYBOARD_FILL, C_PINK, "Macro Pad"},
-        {ICON_GRID_VIEW_FILL, C_TEAL, "Stream Deck"}};
-    if (id == FN_SPOTIFY && spThumbHave && sp.active) {
-      spThumb.pushSprite(&spr, x + 24, cy - 36);
-      roundCorners(x + 24, cy - 36, 72, 72, 12, C_CARD);
-    } else {
-      spr.fillSmoothCircle(x + 60, cy, 36, mix(a[i].col, C_CARD, 0.18f));
-      text(x + 60, cy, a[i].icon, I_M, a[i].col, middle_center);
+  if (wx && wx->have && !isnan(wx->tempF)) {  // the last weather the radar fetched
+    label(lx, 268, "Outside", C_MUTED);
+    snprintf(buf, sizeof buf, "%.0f" DEG, wx->tempF);
+    text(lx, 312, buf, F_MONOM, C_TEXT, baseline_left);
+    if (wx->nPeriods) {
+      label(lx + 120, 268, wx->periods[0].name, C_MUTED);
+      snprintf(buf, sizeof buf, "%d" DEG, wx->periods[0].temp);
+      text(lx + 120, 312, buf, F_MONOM, C_TEXT, baseline_left);
+      if (wx->periods[0].pop >= 0) {
+        label(lx + 320, 268, "Rain", C_MUTED);
+        snprintf(buf, sizeof buf, "%d%%", wx->periods[0].pop);
+        text(lx + 320, 312, buf, F_MONOM, C_TEXT, baseline_left);
+      }
     }
-    text(tx, y + 30, a[i].name, F_TITLE, C_TEXT);
-    const int lw = x + tw - 24 - tx;
-    char buf[64];
-    auto line = [&](int ly, uint32_t dotCol, const char* s, uint32_t ink = 0) {
-      if (dotCol) dot(tx + 4, ly, dotCol);
-      textFit(tx + (dotCol ? 16 : 0), ly, s, lw - (dotCol ? 16 : 0), F_BODY, ink ? ink : C_MUTED, middle_left);
+    textFit(lx, 340, wx->sky, 420, F_BODY, C_MUTED, middle_left);
+  }
+  // systems: a light and a live figure each
+  label(lx, 444, "Systems", C_MUTED);
+  int running = 0;
+  for (int i = 0; i < d.nCtr; i++) running += statusColor(d.ctr[i].status) == C_GREEN;
+  struct { bool ok; const char* name; char val[32]; } sys[3] = {{s.pc, PC_NAME, ""}, {s.nas, NAS_NAME, ""}, {s.printer, PRINTER_NAME, ""}};
+  if (s.pc && !isnan(d.pcCpu)) snprintf(sys[0].val, sizeof sys[0].val, "CPU %.0f%%", d.pcCpu);
+  if (s.nas) snprintf(sys[1].val, sizeof sys[1].val, "%d/%d up", running, d.nCtr);
+  if (s.printer) {
+    uint32_t c;
+    if (prBusy(d.pr)) snprintf(sys[2].val, sizeof sys[2].val, "%d%%", d.pr.pct);
+    else snprintf(sys[2].val, sizeof sys[2].val, "%s", prState(d.pr, c));
+  }
+  for (int i = 0; i < 3; i++) {
+    const int y = 476 + i * 32;
+    led(lx + 4, y, sys[i].ok ? C_GREEN : C_RED);
+    text(lx + 20, y, sys[i].name, F_BODY, C_TEXT, middle_left);
+    upcase(buf, sizeof buf, sys[i].ok ? sys[i].val : "Offline");
+    text(lx + 430, y, buf, F_MONO, C_MUTED, middle_right);
+  }
+
+  // the apps
+  const bool spOn = spSetUp();
+  static const struct { uint8_t id; const char* name; } apps[6] = {{FN_STATS, "Server"}, {FN_PRINTER, "Printer"},
+      {FN_RADAR, "Radar"}, {FN_SPOTIFY, "Spotify"}, {FN_JELLYFIN, "Jellyfin"}, {FN_NETWORK, "Network"}};
+  const int mw = 253, mh = 164;
+  for (int i = 0; i < 6; i++) {
+    const int x = 486 + i % 2 * (mw + 16), y = TOP + i / 2 * (mh + 12), ix = x + 18, iw = mw - 36, by = y + mh - 18;
+    card(x, y, mw, mh);
+    hit(x, y, mw, mh, ACT_APP, apps[i].id);
+    snprintf(buf, sizeof buf, "%02d", i + 1);
+    const int nw = label(ix, y + 24, buf, C_DIM);
+    label(ix + nw + 10, y + 24, apps[i].name, C_MUTED);
+    auto big = [&](const char* v, const char* unit, uint32_t c, const char* right = nullptr) {
+      text(ix, by - 30, v, F_MONOL, c, baseline_left);
+      if (unit) text(ix + spr.textWidth(v) + 4, by - 30, unit, F_MONO, C_MUTED, baseline_left);
+      if (right) text(ix + iw, by - 30, right, F_MONO, C_TEXT, baseline_right);
     };
-    switch (id) {
-      case FN_STATS:
-        for (int k = 0; k < 2; k++) {
-          const bool ok = k ? s.nas : s.pc;
-          const int ly = y + 88 + k * 30;
-          line(ly, ok ? C_GREEN : C_RED, k ? NAS_NAME : PC_NAME);
-          const float cpu = k ? d.nasCpu : d.pcCpu, gpu = k ? d.nasGpu : d.pcGpu;
-          if (ok && !isnan(cpu) && !isnan(gpu)) {  // live load, so the tile is worth a glance on its own
-            snprintf(buf, sizeof buf, "CPU %.0f%%   GPU %.0f%%", cpu, gpu);
-            text(x + tw - 24, ly, buf, F_BODY, C_TEXT, middle_right);
-          }
+    auto status = [&](bool ok, const char* s) {
+      led(ix + 4, by - 6, ok ? C_GREEN : C_RED);
+      char u[48];
+      textFit(ix + 18, by - 6, upcase(u, sizeof u, s), iw - 18, F_LABEL, C_MUTED, middle_left);
+    };
+    switch (apps[i].id) {
+      case FN_STATS: {
+        char g[24] = "";
+        if (s.pc && !isnan(d.pcGpu)) snprintf(g, sizeof g, "%.0f%% GPU", d.pcGpu);
+        snprintf(buf, sizeof buf, s.pc && !isnan(d.pcCpu) ? "%.0f" : "--", d.pcCpu);
+        big(buf, s.pc ? "% CPU" : nullptr, s.pc ? C_TEXT : C_DIM, g);
+        meter(ix, by - 14, iw, 14, s.pc ? d.pcCpu / 100 : NAN, C_CYAN);
+        break;
+      }
+      case FN_PRINTER:
+        if (s.printer && prBusy(d.pr)) {
+          char left[16] = "";
+          if (d.pr.mins >= 0) snprintf(left, sizeof left, "%d:%02d left", d.pr.mins / 60, d.pr.mins % 60);
+          snprintf(buf, sizeof buf, "%d", std::min(std::max(d.pr.pct, 0), 100));
+          big(buf, "%", C_CYAN, left);
+          meter(ix, by - 14, iw, 14, d.pr.pct / 100.0f, C_CYAN);
+        } else {
+          uint32_t c = C_DIM;
+          status(s.printer, !*PRINTER_IP ? "Not set up" : s.printer ? prState(d.pr, c) : "Offline");
         }
         break;
       case FN_RADAR:
-        text(tx + 10, y + 88, ICON_LOCATION_ON_FILL, I_S, C_GREEN, middle_center);
-        textFit(tx + 28, y + 88, settings.radarPlace, lw - 28, F_BODY, C_MUTED, middle_left);
-        if (wx && wx->have && !isnan(wx->tempF)) {  // the last weather the radar fetched
-          uint32_t ic;
-          const char* icon = wxIcon(wx->sky, t && (t->tm_hour < 6 || t->tm_hour >= 19), ic);
-          text(tx + 10, y + 118, icon, I_S, ic, middle_center);
-          snprintf(buf, sizeof buf, "%.0f" DEG "  %s", wx->tempF, wx->sky);
-          textFit(tx + 28, y + 118, buf, lw - 28, F_BODY, C_TEXT, middle_left);
+        if (wx && wx->have && !isnan(wx->tempF)) {
+          snprintf(buf, sizeof buf, "%.0f" DEG, wx->tempF);
+          text(ix, by - 34, buf, F_MONOL, C_TEXT, baseline_left);
+          char u[48];
+          textFit(ix, by - 6, upcase(u, sizeof u, wx->nAlerts ? wx->alerts[0].event : wx->sky), iw, F_LABEL,
+                  wx->nAlerts ? C_AMBER : C_MUTED, middle_left);
+        } else {
+          char u[40];
+          textFit(ix, by - 6, upcase(u, sizeof u, settings.radarPlace), iw, F_LABEL, C_MUTED, middle_left);
         }
         break;
       case FN_SPOTIFY:
-        if (!spOn) line(y + 88, C_RED, "Not set up: see the README");
+        if (!spOn) status(false, "Not set up");
         else if (sp.active) {
-          textFit(tx, y + 86, sp.title, lw, F_BODY, C_TEXT, middle_left);
-          snprintf(buf, sizeof buf, "%s  /  %s", sp.artist, sp.device);
-          textFit(tx, y + 112, buf, lw, F_SMALL, C_MUTED, middle_left);
-        } else line(y + 88, *sp.error ? C_RED : C_DIM, *sp.error ? "Not connected" : "Nothing playing");
+          if (spThumbHave) {
+            spThumb.pushSprite(&spr, ix, by - 72);  // 72 px
+            roundCorners(ix, by - 72, 72, 72, 6, C_CARD);
+          }
+          const int tx = ix + (spThumbHave ? 86 : 0);
+          textFit(tx, by - 50, sp.title, ix + iw - tx, F_BODYB, C_TEXT, middle_left);
+          textFit(tx, by - 24, sp.artist, ix + iw - tx, F_BODY, C_MUTED, middle_left);
+        } else status(!*sp.error, *sp.error ? "Not connected" : "Nothing playing");
         break;
-      case FN_MACRO: line(y + 88, s.usb ? C_GREEN : C_RED, s.usb ? "USB connected" : "USB not connected"); break;
-      default: line(y + 88, s.deck ? C_GREEN : C_RED, s.deck ? "Companion connected" : "Companion not connected");
+      case FN_JELLYFIN: {
+        const Jellyfin& j = d.jf;
+        if (!jfSetUp(j)) { status(false, "Not set up"); break; }
+        if (!j.nStreams) { status(s.jellyfin, s.jellyfin ? "Nothing playing" : "Offline"); break; }
+        drawPoster(poster(0, j.s[0].poster), ix, by - 86, 44, 64, nullptr, C_CARD);
+        textFit(ix + 58, by - 70, j.s[0].title, iw - 58, F_BODYB, C_TEXT, middle_left);
+        textFit(ix + 58, by - 44, j.s[0].sub, iw - 58, F_BODY, C_MUTED, middle_left);
+        char st[24];
+        snprintf(st, sizeof st, "%d playing", j.nStreams);
+        status(true, st);
+        break;
+      }
+      default: {  // FN_NETWORK
+        const NetStats& n = d.net;
+        if (n.piKnown && !isnan(n.pctBlocked)) {
+          snprintf(buf, sizeof buf, "%.1f", n.pctBlocked);
+          big(buf, "% blocked", C_TEXT);
+          meter(ix, by - 14, iw, 14, n.pctBlocked / 100, C_CYAN);
+        } else if (n.routerKnown && !isnan(n.downBps)) {
+          fmtRate(buf, sizeof buf, n.downBps);
+          big(buf, "down", C_TEXT);
+        } else {
+          status(false, !*PIHOLE_URL && !*ROUTER_HOST ? "Not set up" : "Offline");
+        }
+      }
     }
   }
-  text(W / 2, H - 18, "Swipe up from any screen to come back here", F_SMALL, C_DIM, middle_center);
 }
 
 void uiDraw(const Data& d, const Status& s, const tm* clock, bool night, const SysInfo& sys) {
@@ -2453,8 +3316,8 @@ void uiDraw(const Data& d, const Status& s, const tm* clock, bool night, const S
 
   if (detail == DET_SETTINGS) { drawSettings(s, clock, sys); return; }
   if (home) { drawLauncher(d, s, clock); return; }
-  if (app == FN_MACRO) { drawMacroPad(s, clock); return; }
-  if (app == FN_DECK) { drawDeck(s, clock); return; }
+  if (app == FN_JELLYFIN) { drawJellyfin(d, s, clock); return; }
+  if (app == FN_NETWORK) { drawNetwork(d, s, clock); return; }
   if (app == FN_SPOTIFY) { drawSpotify(s, clock); return; }
   if (app == FN_RADAR) {
     if (radarSheet) drawRadarSheet(s, clock);
@@ -2468,7 +3331,21 @@ void uiDraw(const Data& d, const Status& s, const tm* clock, bool night, const S
     detail = DET_NONE;  // its subject vanished: fall back to the page
     nHits = 0;
   }
-  background(C_CYAN);
+  background();
+  if (app == FN_PRINTER) {
+    uint32_t col = C_DIM;
+    const char* st = !*PRINTER_IP ? "Not set up" : prState(d.pr, col);
+    statusBar(clock, s.wifi, ICON_PRINT_FILL, C_CYAN, "Printer / " PRINTER_NAME, st, col, s.printer, offTxt[4], false, true);
+    switch (prTab) {
+      case PR_LIVE: drawPrinterPage(d, s, clock); break;
+      case PR_TEMPS: drawPrinterTemps(d.pr, s.printer); break;
+      case PR_HISTORY: drawPrints(clock); break;
+      default: drawLapses();
+    }
+    static const char* const tabs[PR_TABS] = {"Live", "Temps", "History", "Timelapses"};
+    dock(tabs, PR_TABS, prTab, ACT_PRTAB);
+    return;
+  }
   char sub[64];
   switch (page) {
     case PAGE_PC:
@@ -2483,13 +3360,6 @@ void uiDraw(const Data& d, const Status& s, const tm* clock, bool night, const S
       statusBar(clock, s.wifi, ICON_HARD_DRIVE_FILL, C_CYAN, "Storage", NAS_NAME " array", 0, s.unraid, offTxt[2], false, true);
       drawStoragePage(d, s.unraid);
       break;
-    case PAGE_PRINTER: {
-      uint32_t col = C_DIM;
-      const char* st = !*PRINTER_IP ? "Not set up" : prState(d.pr, col);
-      statusBar(clock, s.wifi, ICON_PRINT_FILL, C_CYAN, PRINTER_NAME, st, col, s.printer, offTxt[4], false, true);
-      drawPrinterPage(d, s, clock);
-      break;
-    }
     default: {
       int running = 0;
       for (int i = 0; i < d.nCtr; i++) running += statusColor(d.ctr[i].status) == C_GREEN;

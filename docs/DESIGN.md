@@ -4,7 +4,7 @@ The stable reference: goals, screens, look, architecture and how to extend them.
 
 ## Goals
 - A showpiece "command center" of 7" touch panels under the user's 45" LG ultrawide, plus the server area.
-- Each panel runs the same firmware and picks its **Function** in settings (Server Stats, Macro Pad, Launcher, Stream Deck, Weather Radar, Spotify). No fixed left/centre/right roles (the user's explicit choice).
+- Each panel runs the same firmware and picks its **Function** in settings (Server Stats, Jellyfin, Home, Network, Weather Radar, Spotify, Printer). No fixed left/centre/right roles (the user's explicit choice).
 - At a glance: live and recent state of the PC, NAS, containers, 3D printer and local weather. Detail is one tap away, never crowded onto the main view.
 - Polish matters: smooth graphs, consistent palette, no glitches, no stale or misleading data (offline states are explicit).
 - Lean on resources: internal RAM is the tight budget (see Memory). Download only what's on screen.
@@ -14,17 +14,17 @@ Waveshare ESP32-P4-WIFI6-Touch-LCD-7B: P4 rev v3.2 (eco7 ROM), 32 MB PSRAM, 32 M
 
 ## Screens
 ```
-boot/wake -> Function (settings) ─┬─ Server Stats: pages, swipe L/R, dots in header
-                                  │    Desktop | NAS | Storage | Docker | Printer
-                                  │    tap a gauge/disk/container -> full-screen graph (any tap closes)
-                                  │    Printer: tap camera -> full-screen camera
-                                  ├─ Macro Pad: 4x3 USB keys
-                                  ├─ Stream Deck: 5x3 Companion keys
-                                  ├─ Weather Radar: map + loop; place chip -> location sheet (ZIP keypad);
-                                  │    alert banner -> alert sheet (tap = next alert)
-                                  ├─ Spotify: album art + track, seek bar, transport, like, volume
-                                  └─ Launcher: clock + app tiles, 2 wide over 3 (full)
-swipe up anywhere -> Launcher. Gear (header, launcher) -> Settings (left: display; right: Function, status, sources).
+boot/wake -> Function (settings "Opens to") ─┬─ Server Stats: dock tabs Desktop | NAS | Storage | Docker, swipe L/R
+                                             │    tap a reading/disk/container -> full-screen graph (back chevron)
+                                             ├─ Printer: dock tabs Live | Temps | History | Timelapses
+                                             │    Live: tap camera -> full-screen camera
+                                             ├─ Jellyfin: dock tabs Now playing | Recently added
+                                             ├─ Network: dock tabs Overview (Pi-hole) | Devices (router; tap = next page)
+                                             ├─ Weather Radar: map + loop; place chip -> location sheet (ZIP keypad);
+                                             │    alert banner -> alert sheet (tap = next alert)
+                                             ├─ Spotify: album art + track, seek bar, transport, like, volume
+                                             └─ Home: date, big clock, weather, systems list + 6 live app modules (2x3, full)
+swipe up anywhere, or the dock's Home button -> Home. Sliders/gear (status line) -> Settings.
 ```
 | Page | Content |
 |---|---|
@@ -32,15 +32,17 @@ swipe up anywhere -> Launcher. Gear (header, launcher) -> Settings (left: displa
 | NAS (Glances) | 6 gauges (+ array) + NETWORK (down/up, sqrt axis, own peaks) + TEMPERATURE cards |
 | Storage (Unraid API) | array summary + disk rows (temp pill, "asleep" when spun down) |
 | Docker (Glances) | container rows (status dot, CPU %, memory), sorted by name |
-| Printer (Bambu P1S) | camera 704x396 (error banner on it) + progress strip + sidebar (job, nozzle/bed with targets, fans, speed, filament, error) |
+| Printer app (Bambu P1S) | Live: camera 620x348 + progress module + column (job, nozzle/bed with target meters, fans). Temps: both now + graphs. History: prints.csv table, totals, hours per day (14 days). Timelapses: the 6 newest `/timelapse` folders with their last frame (playback not yet) |
 | Weather Radar | 1000x528 map: place chip, conditions card (now + 2 forecast periods or "No NWS alerts"), alert banner, zoom (Local/Regional/Wide), frame time + loop bar, dBZ legend + credits |
-| Spotify | Car Thing style, no header or cards: background gradient from the art's dominant hue (darkened so white text reads), art 420x420 with a shadow, album / huge title (2 lines) / artist / "Playing on X" (errors amber); thin full-width progress bar (tap or drag), strip of 7 buttons (like, shuffle, prev, play/pause, next, repeat, volume); volume opens a slider in the strip (close with X) |
+| Spotify | Dock tabs Now playing / Library / Devices. Player: art 420x420 left; right: state light + device, title (2 lines), artist / album, progress meter (tap or drag), times, 6 round buttons (like, shuffle, prev, play/pause lit, next, repeat), volume meter (drag; dimmed when the device has fixed volume) |
+| Jellyfin | Now playing: the first stream big (poster 200x300, state light + device, title, episode, tags for direct play / transcode and resolution, viewer, progress meter); right column: the second stream (+N more), the NAS's CPU and outgoing rate, library counts. Recently added: 14 posters, 2 rows of 7, newest 3 marked |
+| Network | Overview (Pi-hole): queries, blocked (meter), active clients, blocking light + Pause 5 min / Resume; 24 h queries as 48 bars (allowed grey over blocked orange); top blocked domains and top clients. Devices (router): down/up today with the current rate, Wi-Fi and wired counts; table of devices (name, IP, link, signal meter, Pi-hole queries today), 8 per page, most queries first |
 
-## Look
-- Dark slate palette `BASE[]` in ui.cpp, drawn as is by day; night mode scales it by `THEME_NIGHT / THEME_DAY`. Each screen has an accent tinting the top of its background (`background()`); layout and components follow [UI_REFRESH.md](UI_REFRESH.md): `statusBar`, `tabStrip`, `heroCard`, `barCard`, `chart` (dithered fade), `pill`, `chip`. Roles: bg, card, track, grid, text, muted, dim; series cyan `#2FB1FF` (1) and pink `#FF7BAD` (2); gradients COOL blue->cyan->teal (CPU-type), WARM violet->pink->orchid (GPU-type, no yellow); status amber `#FFD050` and red `#FF6A4A` are reserved for warn/crit and alerts, never series. Text stays in text ink; status colour goes on dots, pills and fills. Re-check contrast/CVD before palette changes.
-- Font: Inter, anti-aliased VLW, 8 roles `F_SMALL`..`F_CLOCK` (`tools/mkfonts.py`, `FONT_HEADER` in config.h). Glyphs: ASCII + degree sign only (no ©, no arrows). Icons: Material Symbols Rounded, drawn as text everywhere (`ICON_*` in `I_S` 28 px header/controls, `I_M` 40 px Spotify and media keys, `I_L` 80 px launcher; list in `ICONS`, `tools/mkfonts.py icons`). No hand-drawn icons left.
-- Grid: margin `M`=16, status bar 0-56 (`TOP`=64), `BOTTOM`=584, `GAP`=16, cards radius 20; Server Stats ends at `STATS_BOTTOM`=524 above the 64 px tab strip.
-- Components (ui.cpp): `card`, `appIcon`, `ring` (270° gauge, gradient arc), `lane` (smoothed line over flat fill, autoscaled y via `fitRange`, colour on the absolute scale), `pill`, `segmented`, `stepper`, `toggle`, `textFit` (truncate "..."), `wrapText`, `roundCorners`, `drawHeader` (status dot, title, subtitle or OFFLINE + last seen, date/clock, page dots, gear).
+## Look ("Instrument", 2026-12-11; mockups in the Design canvas artifact, B boards)
+- Flat black `#050505`, modules `#111112` with a 1 px `#1F1F21` border, radius 10 (`card`). Text `#EDEBE6`, muted `#85837E`, dim `#4A4946`. One accent, orange `#FF5B1F` (`C_CYAN` = series 1); series 2 is off-white/grey. Green `#5BE38A` is only for status lights (`led`); amber and red only for warn/crit. Palette `BASE[]` in ui.cpp, scaled for night mode.
+- Type: JetBrains Mono (`tools/fonts/JetBrainsMono-VF.ttf`, borrowed family `mono` in mkfonts.py) for labels (`F_LABEL` 13 px, upper case, +2 px tracking, via `label()`), readings (`F_MONO`/`F_MONOM`/`F_MONOL`, `F_NUM` 72, `F_XL` 150 thin for Home's clock); Inter for names and body text. Icons: Material Symbols (`ICON_*`).
+- Grid: margin 16, status line 0-44 (`TOP`=52), dock 64 px at the bottom (`STATS_BOTTOM` = 522).
+- Components (ui.cpp): `statusBar` (dot + TITLE / SUB, state light, Wi-Fi bars, clock, sliders), `dock` (Home + tab pills), `card`, `meter` (LED segments), `led`, `label`, `heroCard`, `barCard`, `chart`, `segmented` (lit detent off-white), `toggle` (orange), `stepper`, `button`, `textFit`, `roundCorners`.
 - Graphs: 360 points per window (15/30/60 min), each point the mean of its slot's readings, display-only 9-point smoothing; gaps stay gaps.
 
 ## Data sources
@@ -56,7 +58,9 @@ swipe up anywhere -> Launcher. Gear (header, launcher) -> Settings (left: displa
 | Weather | api.weather.gov `/points`, station obs, forecast, `/alerts/active?point=` | obs+forecast 10 min, alerts 2 min | radar | needs User-Agent; °F/mph |
 | ZIP lookup | api.zippopotam.us (HTTP) | on demand | radar | saved in Settings |
 | Spotify | Web API `GET /me/player` (HTTPS), controls `/me/player/*`, Liked Songs `/me/library` | 2 s playing, 5 s idle; 700 ms after a control | spotify (idle prio, only while shown) | token from `accounts.spotify.com` hourly; art from `i.scdn.co` over plain HTTP |
-| Companion | Satellite API TCP 16622 | event-driven | companion (prio 1) | keys as PNG; taps via queue |
+| Jellyfin | `/Sessions`, `/Items/Counts`, `/Items/Latest` (falls back to `/Users/<id>/Items/Latest`), poster `/Items/<id>/Images/Primary?fillWidth&fillHeight&format=Jpg`, plain HTTP, `Authorization: MediaBrowser Token=` | sessions 3 s shown, 15 s not; library 10 min and on opening | services (idle prio) | NAS load on its Now playing tab comes from Glances |
+| Pi-hole 6 | `/api/auth` (app password -> sid), `/api/stats/summary`, `/api/dns/blocking`, `/api/history`, `/api/stats/top_domains?blocked=true`, `/api/stats/top_clients` | summary 5 s shown, 30 s not; history 1 min / 10 min; tops 30 s while shown | services | pause = POST blocking false + timer 300 |
+| Router (Netgear MR80) | SOAP over HTTPS 443 `/soap/server_sa/`: `SOAPLogin`, `GetTrafficMeterStatistics`, `GetAttachDevice2` | traffic 30 s; devices 30 s while that tab shows | services | speed = traffic meter change; per-device traffic would need Dynamic QoS (left off: it slows the router) |
 | NTP | pool.ntp.org | system | - | TZ in config.h |
 
 All panels poll on even wall-clock seconds and redraw on the second, so side-by-side panels match.
@@ -75,7 +79,7 @@ All panels poll on even wall-clock seconds and redraw on the second, so side-by-
 
 ## Extending
 - **Page:** append to `Page` (saved by number), add a `draw*Page` + case in `uiDraw`, a `startL` label, history `Hist` if graphed (add to `ALL_HIST`), preview shot (gear tap moves 22 px left per page).
-- **App:** append to `Function` (+ `fnL` label), tile in `drawLauncher` `apps[]` (the 2 + 3 layout is full: a sixth needs a new one), dispatch in `uiDraw` like `FN_RADAR`, icon function.
+- **App:** append to `Function` (+ `fnL` label), module in `drawLauncher` `apps[]` (2x3 is full: a seventh needs a new layout), dispatch in `uiDraw` like `FN_RADAR`.
 - **Setting:** append a field to `Settings` (never reorder), default in the `settings` initializer + config.h, clamp in `loadSettings`.
 - **Network source:** its own task or the fetch task; timeouts < 5 s; TLS only if it fits the budget above; JSON via PSRAM allocator and an ArduinoJson filter.
 - **Verify:** preview (`tools/build-preview.sh ... samples`; sample data via `tools/preview_data.py`), build, flash the test panel, read the log (`tools/serial_log.py`). The preview draws in the panel's real pixel format (rgb565_nonswapped), so format bugs show up there.

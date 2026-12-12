@@ -2,7 +2,7 @@
 
 Homelab dashboard for the Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (7" 1024×600 touch). Five pages: desktop, NAS, storage, Docker containers and a Bambu Lab 3D printer, with 15/30/60-minute history graphs. Swipe left/right to change pages; tap a gauge, disk or container for a full-screen detail graph.
 
-Besides the server stats, the panel can be a USB macro pad, a Stream Deck surface for Bitfocus Companion, a weather radar, a Spotify controller, or a launcher that opens any of them. The **Function** setting picks what each panel shows at start-up and on waking.
+Besides the server stats, the panel can be a weather radar, a Spotify controller, a Jellyfin now-playing screen, a Pi-hole and router monitor, or a launcher that opens any of them. The **Function** setting picks what each panel shows at start-up and on waking.
 
 ## 1. Desktop (Windows): LibreHardwareMonitor
 1. Install LibreHardwareMonitor and run it as admin.
@@ -48,18 +48,15 @@ A launcher app (also available as a panel Function) that shows what's playing on
 
 It only polls Spotify while it's on screen. Some devices, most phones among them, don't let the Web API set their volume; the volume bar then shows "fixed". Track names use the panel's font, which only has plain ASCII characters, so accents and other scripts don't show.
 
-## Stream Deck (optional): Bitfocus Companion
-The Stream Deck Function makes the panel a 5×3 button surface for [Bitfocus Companion](https://bitfocus.io/companion), which draws the keys and runs the actions.
-1. Install Companion 4.x on the PC and start it. Its Satellite API listens on TCP 16622 by default.
-2. Allow that port through the firewall (admin PowerShell):
-   ```powershell
-   New-NetFirewallRule -DisplayName "Companion Satellite" -Direction Inbound -Protocol TCP -LocalPort 16622 -Profile Private -Action Allow
-   ```
-3. Set `COMPANION_HOST` in `src/config.h` (it defaults to `PC_HOST`) and pick **Stream Deck** as the panel's Function in settings, or open it from the launcher.
-4. The panel appears in Companion's **Surfaces** tab as "ServerPanel"; assign it a page there.
+## Jellyfin (optional)
+The Jellyfin app shows who's watching what (direct play or transcoding, with progress), the newest additions as posters, and the library's size.
+1. In Jellyfin's **Dashboard > API Keys**, add a key named "ServerPanel".
+2. Set `JELLYFIN_URL` (e.g. `http://<nas>:8096`) and `JELLYFIN_KEY` in `src/config.h`.
 
-## Macro pad (optional)
-The Macro Pad Function makes the board a USB keyboard with a 4×3 grid of keys (media keys, Windows shortcuts, F13–F24). Connect the board's **USB-A** port to the PC with a USB-A to USB-A cable. Edit the keys in `MACRO_KEYS` in `src/config.h`.
+## Network (optional): Pi-hole and a Netgear router
+The Network app's **Overview** tab reads Pi-hole 6; its **Devices** tab reads a Netgear router. Either half works without the other.
+1. Pi-hole: in **Settings > Web interface / API**, configure an app password. Set `PIHOLE_URL` (the address you open the admin page at, without `/admin`) and `PIHOLE_PASSWORD` to it. A Pi-hole without a password needs only the URL. A second Pi-hole goes in `PIHOLE2_URL` / `PIHOLE2_PASSWORD`: the panel adds the two together (queries, blocked, the 24 h graph, top lists) and the pause button pauses both.
+2. Router: set `ROUTER_HOST` and `ROUTER_PASSWORD` (the admin password). It uses the router's local SOAP interface over HTTPS, the one Home Assistant's Netgear integration uses; tested on an MR80. The current speed comes from the router's traffic meter, which must be on (**Advanced > Advanced Setup > Traffic Meter**). Per-device traffic would need Dynamic QoS, which slows many Netgear routers, so the panel doesn't use it.
 
 ## 3. Flash the panel
 1. Copy `src/config.example.h` to `src/config.h` and fill it in: Wi-Fi (2.4 GHz), IPs, sensor IDs, API key, printer. Copy `ota.example.ini` to `ota.ini` and set an OTA password. Both copies are git-ignored, so your secrets stay out of the repository. Give the PC and NAS DHCP reservations.
@@ -78,11 +75,10 @@ Only in `src/config.h`:
 - `TOUCH_FLIP_X` / `TOUCH_FLIP_Y`: this board's touch panel is mounted 180° from the display, so both are `1`.
 - `THEME_DAY` / `THEME_NIGHT`: palette brightness for day and night mode.
 - Wi-Fi, IP addresses, sensor IDs and the Unraid API key (deliberately not editable on the panel).
-- The macro pad keys (`MACRO_KEYS`).
 - Color thresholds: the `sev(value, warn, crit, color)` calls in `src/ui.cpp`.
 
 ## Preview on the PC
-`tools/preview.cpp` renders every page, the detail views, settings, launcher and macro pad with sample data to `preview*.png`, using the same `src/ui.cpp` as the firmware. Build it with zig and the SDL2 MinGW dev zip (LovyanGFX's desktop backend needs the SDL headers); it uses the LovyanGFX copy from `.pio/libdeps/p4`, so build the firmware once first:
+`tools/preview.cpp` renders every page, the detail views, settings, launcher and apps with sample data to `preview*.png`, using the same `src/ui.cpp` as the firmware. Build it with zig and the SDL2 MinGW dev zip (LovyanGFX's desktop backend needs the SDL headers); it uses the LovyanGFX copy from `.pio/libdeps/p4`, so build the firmware once first:
 ```
 ZIG=path/to/zig.exe sh tools/build-preview.sh path/to/SDL2-2.32.10/x86_64-w64-mingw32
 ```

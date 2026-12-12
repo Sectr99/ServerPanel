@@ -3,9 +3,6 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <ArduinoOTA.h>
-#include <USB.h>
-#include <USBHIDKeyboard.h>
-#include <USBHIDConsumerControl.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include "psram_json.h"
@@ -20,10 +17,15 @@
 #include <mbedtls/platform.h>
 #include "config.h"
 #include "ui.h"
-#include "companion.h"
+#include "services.h"
 #include "printer.h"
 #include "radar.h"
 #include "spotify.h"
+#include "sdcard.h"
+
+// The loop task draws the UI: LovyanGFX copies each VLW glyph to the stack (alloca), and one digit of the Home
+// clock is ~7.4 KB, which overflowed the default 8 KB stack.
+SET_LOOP_TASK_STACK_SIZE(24 * 1024);
 
 // ---------- shared data (fetch task writes, UI reads) ----------
 Data shared;
@@ -64,7 +66,7 @@ static bool getJson(const String& url, JsonDocument& doc, const char* body = nul
   bool ok = code == 200 && !(filter ? deserializeJson(doc, http.getString(), DeserializationOption::Filter(*filter))
                                     : deserializeJson(doc, http.getString()));
   http.end();
-  if (!ok) Serial.printf("%s -> HTTP %d\n", url.c_str(), code);
+  if (!ok) logOut.printf("%s -> HTTP %d\n", url.c_str(), code);
   return ok;
 }
 
@@ -210,7 +212,7 @@ static void fetchTask(void*) {
   for (;;) {
     uint32_t t0 = millis();
     bool up = WiFi.status() == WL_CONNECTED;
-    if (up != wasUp) Serial.println(up ? "Wi-Fi up, IP " + WiFi.localIP().toString() : String("Wi-Fi down"));
+    if (up != wasUp) logOut.println(up ? "Wi-Fi up, IP " + WiFi.localIP().toString() + ", MAC " + WiFi.macAddress() : String("Wi-Fi down"));
     wasUp = up;
     if (up) {
       portENTER_CRITICAL(&mux); d = shared; portEXIT_CRITICAL(&mux);
@@ -245,9 +247,9 @@ static void initPanel() {
   esp_ldo_channel_config_t ldoCfg = {};
   ldoCfg.chan_id = 3;
   ldoCfg.voltage_mv = 2500;
-  Serial.printf("display: PSRAM %u KB free, heap %u KB free\n", ESP.getFreePsram() / 1024, ESP.getFreeHeap() / 1024);
+  logOut.printf("display: PSRAM %u KB free, heap %u KB free\n", ESP.getFreePsram() / 1024, ESP.getFreeHeap() / 1024);
   ESP_ERROR_CHECK(esp_ldo_acquire_channel(&ldoCfg, &ldo));
-  Serial.println("display: LDO ok");
+  logOut.println("display: LDO ok");
 
   pinMode(33, OUTPUT);  // panel reset: low 10 ms, then 20 ms before commands
   digitalWrite(33, LOW);
@@ -262,7 +264,7 @@ static void initPanel() {
   busCfg.lane_bit_rate_mbps = 1000;
   esp_lcd_dsi_bus_handle_t bus;
   ESP_ERROR_CHECK(esp_lcd_new_dsi_bus(&busCfg, &bus));
-  Serial.println("display: DSI bus ok");
+  logOut.println("display: DSI bus ok");
 
   esp_lcd_dbi_io_config_t dbiCfg = {};
   dbiCfg.virtual_channel = 0;
@@ -283,7 +285,7 @@ static void initPanel() {
   c.video_timing.vsync_pulse_width = 1;  c.video_timing.vsync_back_porch = 23;  c.video_timing.vsync_front_porch = 12;
   c.flags.use_dma2d = true;
   ESP_ERROR_CHECK(esp_lcd_new_panel_dpi(bus, &c, &panel));
-  Serial.println("display: DPI panel ok");
+  logOut.println("display: DPI panel ok");
 
   static const struct { uint8_t cmd, val; } vendor[] = {
       {0xB2, 0x10}, {0x80, 0x8B}, {0x81, 0x78}, {0x82, 0x84}, {0x83, 0x88}, {0x84, 0xA8}, {0x85, 0xE3}, {0x86, 0x88}};
@@ -293,7 +295,7 @@ static void initPanel() {
   ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(io, 0x29, nullptr, 0));  // display on
   ESP_ERROR_CHECK(esp_lcd_panel_init(panel));
   ESP_ERROR_CHECK(esp_lcd_dpi_panel_get_frame_buffer(panel, 2, &fbs[0], &fbs[1]));
-  Serial.println("display: panel on");
+  logOut.println("display: panel on");
 
   spr.setColorDepth(lgfx::color_depth_t::rgb565_nonswapped);
   spr.setBuffer(fbs[back], W, H);
@@ -320,30 +322,17 @@ static void loadSettings() {
     settings = saved;
   // Saved before Function existed: "Launcher" used to be a start page (PAGE_COUNT). It's a Function now.
   if (n <= offsetof(Settings, function) && settings.startPage == PAGE_COUNT) settings.function = FN_LAUNCHER;
-  settings.startPage %= PAGE_COUNT;
+  // Saved before the printer became its own app: a printer start page opens that app instead.
+  if (settings.startPage == PAGE_PRINTER) { settings.startPage = PAGE_PC; if (settings.function == FN_STATS) settings.function = FN_PRINTER; }
+  settings.startPage %= STATS_PAGES;
   settings.function %= FN_COUNT;
   settings.radarZoom %= N_RADAR_ZOOMS;
   settings.radarZip[sizeof settings.radarZip - 1] = settings.radarPlace[sizeof settings.radarPlace - 1] = 0;
 }
 
-// ---------- macro pad: USB keyboard on the USB-A (OTG HS) port ----------
-static USBHIDKeyboard keyboard;
-static USBHIDConsumerControl mediaKeys;
-
-static void sendMacro(int i) {
-  const Macro& m = MACROS[i];
-  Serial.printf("macro: %s%s\n", m.label, USB ? "" : " (USB not connected)");
-  if (!USB) return;
-  if (m.kind == MK_MEDIA) { mediaKeys.press(m.code); mediaKeys.release(); return; }
-  KeyReport r = {m.mods, 0, {uint8_t(m.code)}};
-  keyboard.sendReport(&r);
-  delay(15);  // a press the PC can see
-  keyboard.releaseAll();
-}
-
 static void saveSettings() {
   prefs.putBytes("settings", &settings, sizeof settings);
-  Serial.println("settings: saved");
+  logOut.println("settings: saved");
 }
 
 static void present() {  // show the frame we just drew, draw the next one into the other buffer
@@ -385,9 +374,9 @@ static void resetTouch() {
 static void logTouchInfo() {  // diagnostic: identity and config; a GT911 with an empty config never scans
   uint8_t id[11] = {}, cfg[7] = {};
   bool idOk = gtRead(0x8140, id, 10), cfgOk = gtRead(0x8047, cfg, 7);
-  Serial.printf("touch: id %s \"%.4s\" fw 0x%02X%02X sensor %ux%u\n", idOk ? "ok" : "FAILED", id, id[5], id[4],
+  logOut.printf("touch: id %s \"%.4s\" fw 0x%02X%02X sensor %ux%u\n", idOk ? "ok" : "FAILED", id, id[5], id[4],
                 id[6] | id[7] << 8, id[8] | id[9] << 8);
-  Serial.printf("touch: config %s version 0x%02X output %ux%u max touches %u\n", cfgOk ? "ok" : "FAILED", cfg[0],
+  logOut.printf("touch: config %s version 0x%02X output %ux%u max touches %u\n", cfgOk ? "ok" : "FAILED", cfg[0],
                 cfg[1] | cfg[2] << 8, cfg[3] | cfg[4] << 8, cfg[5] & 0x0F);
 }
 
@@ -398,10 +387,10 @@ static bool startTouch() {
     gtAddr = a;
     uint8_t id[5] = {};
     bool ok = gtRead(0x8140, id, 4);
-    Serial.printf("touch: product ID at 0x%02X: %s \"%s\"\n", a, ok ? "read" : "failed", id);
+    logOut.printf("touch: product ID at 0x%02X: %s \"%s\"\n", a, ok ? "read" : "failed", id);
     if (ok && !memcmp(id, "911", 3)) { touchOk = true; break; }
   }
-  Serial.printf("touch: GT911 %s\n", touchOk ? (gtAddr == 0x5D ? "at 0x5D" : "at 0x14") : "not found, retrying every 30 s");
+  logOut.printf("touch: GT911 %s\n", touchOk ? (gtAddr == 0x5D ? "at 0x5D" : "at 0x14") : "not found, retrying every 30 s");
   if (touchOk) logTouchInfo();
   return touchOk;
 }
@@ -443,7 +432,7 @@ static Gesture readGesture(int& x, int& y, int& ex) {  // x, y: where it started
             : dy <= -80 && -dy > 2 * abs(dx)         ? GEST_SWIPE_UP
             : abs(dx) < 30 && abs(dy) < 30           ? GEST_TAP
                                                      : GEST_DRAG;  // only a slider takes these
-  Serial.printf("touch: %d,%d -> %d,%d in %u ms: %s\n", sx, sy, lx, ly, unsigned(lastSeen - t0),
+  logOut.printf("touch: %d,%d -> %d,%d in %u ms: %s\n", sx, sy, lx, ly, unsigned(lastSeen - t0),
                 g == GEST_TAP ? "tap" : g == GEST_SWIPE_LEFT ? "swipe left" : g == GEST_SWIPE_RIGHT ? "swipe right" : g == GEST_SWIPE_UP ? "swipe up" : "drag");
   x = sx; y = sy; ex = lx;
   return g;
@@ -458,23 +447,33 @@ static Gesture readGesture(int& x, int& y, int& ex) {  // x, y: where it started
 static void sdProbe() {
   uint32_t t0 = millis();
   // Up to 12 files open: the 7 extra fonts stay open, and the rest of the plan (logs, caches) will want a few.
-  if (!SD_MMC.begin("/sdcard", false, false, SDMMC_FREQ_HIGHSPEED, 12)) { Serial.printf("sd: no card, or it didn't mount (%u ms)\n", unsigned(millis() - t0)); return; }
+  if (!SD_MMC.begin("/sdcard", false, false, SDMMC_FREQ_HIGHSPEED, 12)) { logOut.printf("sd: no card, or it didn't mount (%u ms)\n", unsigned(millis() - t0)); return; }
   const uint8_t type = SD_MMC.cardType();
   struct Peek : fs::SDMMCFS {  // the card's real clock: SD_MMC keeps the card handle to itself
     static int khz() { return static_cast<Peek&>(SD_MMC)._card->real_freq_khz; }
   };
-  Serial.printf("sd: %s card, %llu MB, %llu MB used, %d kHz, mounted in %u ms\n",
+  logOut.printf("sd: %s card, %llu MB, %llu MB used, %d kHz, mounted in %u ms\n",
                 type == CARD_MMC ? "MMC" : type == CARD_SD ? "SD" : type == CARD_SDHC ? "SDHC/SDXC" : "unknown",
                 SD_MMC.cardSize() >> 20, SD_MMC.usedBytes() >> 20, Peek::khz(), unsigned(millis() - t0));
   File root = SD_MMC.open("/");
   int n = 0;
   for (File f = root.openNextFile(); f && n < 12; f = root.openNextFile(), n++)
-    Serial.printf("sd:   %s%s  %u bytes\n", f.name(), f.isDirectory() ? "/" : "", unsigned(f.size()));
-  if (!n) Serial.println("sd:   (empty)");
-  t0 = millis();
-  const int fonts = uiLoadExtraFonts("/sdcard/fonts");  // Japanese and accents (tools/mkfonts.py sd)
-  Serial.printf("sd: %d of 7 extra fonts loaded in %u ms\n", fonts, unsigned(millis() - t0));
-  Serial.printf("sd: RAM free %u KB, lowest %u KB\n", ESP.getFreeHeap() / 1024, ESP.getMinFreeHeap() / 1024);
+    logOut.printf("sd:   %s%s  %u bytes\n", f.name(), f.isDirectory() ? "/" : "", unsigned(f.size()));
+  if (!n) logOut.println("sd:   (empty)");
+  uiSetCardDir("/sdcard");
+}
+
+// The extra fonts (Japanese and accents, tools/mkfonts.py sd) load after the first frame is on screen: reading their
+// glyph tables takes up to 3 s on a slow card. Until then those characters draw as boxes. In loop(), not a task,
+// since they swap the fonts the drawing uses.
+static void sdFonts() {
+  static bool done = false;
+  if (done || !sdReady()) return;
+  done = true;
+  const uint32_t t0 = millis();
+  const int fonts = uiLoadExtraFonts("/sdcard/fonts");
+  logOut.printf("sd: %d of 7 extra fonts loaded in %u ms\n", fonts, unsigned(millis() - t0));
+  logOut.printf("sd: RAM free %u KB, lowest %u KB\n", ESP.getFreeHeap() / 1024, ESP.getMinFreeHeap() / 1024);
 }
 
 // Files onto the card over Wi-Fi (tools/sd_upload.py), for panels without a card reader nearby. Digest auth as user
@@ -502,11 +501,12 @@ static void sdWebBegin() {
   static uint8_t* buf = (uint8_t*)heap_caps_malloc(SD_PIECE, MALLOC_CAP_SPIRAM);
   static size_t len = 0;
   static String target, error;
-  sdWeb.on("/sd", HTTP_GET, [] {  // list a folder: name<TAB>size per line
+  sdWeb.on("/sd", HTTP_GET, [] {  // list a folder (name<TAB>size per line), or download a file (logs, core dumps)
     if (!sdWebAuth() || !sdWebCard()) return;
     const String path = sdWeb.hasArg("path") ? sdWeb.arg("path") : "/";
     File dir;
-    if (!sdPathOk(path) || !(dir = SD_MMC.open(path)) || !dir.isDirectory()) { sdWeb.send(404, "text/plain", "no such folder\n"); return; }
+    if (!sdPathOk(path) || !(dir = SD_MMC.open(path))) { sdWeb.send(404, "text/plain", "no such file or folder\n"); return; }
+    if (!dir.isDirectory()) { sdWeb.streamFile(dir, "application/octet-stream"); return; }
     String out;
     for (File f = dir.openNextFile(); f; f = dir.openNextFile())
       out += String(f.name()) + (f.isDirectory() ? "/" : "") + "\t" + f.size() + "\n";
@@ -560,7 +560,7 @@ static void sdWebBegin() {
       if (offset + len < total) return;  // more pieces to come
       if (SD_MMC.exists(target) && !SD_MMC.remove(target)) error = "in use, reboot first: " + target;
       else if (!SD_MMC.rename(partName, target)) error = "rename failed";
-      Serial.printf("sd: %s %s, %u bytes\n", error.length() ? error.c_str() : "got", target.c_str(), unsigned(total));
+      logOut.printf("sd: %s %s, %u bytes\n", error.length() ? error.c_str() : "got", target.c_str(), unsigned(total));
     }
   });
   sdWeb.on("/sd", HTTP_DELETE, [] {
@@ -578,6 +578,41 @@ static void sdWebBegin() {
   sdWeb.begin();
 }
 
+// Also the log (sdcard.h), flushed once a minute under the same rule, and a crash's core dump.
+// Graph history on the card, so a reboot or update doesn't blank the graphs: loaded once the clock is set (the long
+// windows line up with it), saved every 5 minutes (~450 KB) while no camera, radar or Spotify stream is open, since
+// writing during a big download wedged panel B's Wi-Fi link. A reboot loses at most the last few minutes.
+// ponytail: the save runs in loop() and holds the screen ~0.1-0.5 s; move it to a task if that ever shows.
+static void historyCard(long minute) {
+  static const char* const PATH = "/sdcard/history/graphs.bin";
+  static bool loaded = false;
+  static long savedAt = 0;
+  if (minute < 0 || !sdReady()) return;
+  if (!loaded) {
+    loaded = true;
+    savedAt = minute;
+    size_t len;
+    if (uint8_t* buf = sdLoadFile(PATH, len)) {
+      logOut.printf("history: %s from the card\n", uiHistoryLoad(buf, len, minute) ? "restored" : "not usable");
+      free(buf);
+    }
+    return;
+  }
+  if (printerCamOpen() || radarOpen() || spotifyOpen() || (sdUploadMs && millis() - sdUploadMs < 10000)) return;
+  sdCrashSave();  // once, now the clock can date it
+  static long loggedAt = 0;
+  if (minute != loggedAt) { loggedAt = minute; sdLogFlush(); }  // the log, once a minute
+  if (minute - savedAt < 5) return;
+  savedAt = minute;
+  size_t len;
+  if (uint8_t* buf = uiHistorySave(len)) {
+    const uint32_t t0 = millis();
+    const bool ok = sdSaveFile(PATH, buf, len);
+    free(buf);
+    logOut.printf("history: %s %u KB in %u ms\n", ok ? "saved" : "couldn't save", unsigned(len / 1024), unsigned(millis() - t0));
+  }
+}
+
 // ---------- main ----------
 // TLS memory in PSRAM. This framework build allocates all of mbedTLS in internal RAM (MBEDTLS_INTERNAL_MEM_ALLOC):
 // ~35 KB per connection plus ~30 KB during a handshake, which ran internal RAM out and wedged the Wi-Fi link (the
@@ -593,13 +628,9 @@ void setup() {
   mbedtls_platform_set_calloc_free(tlsCalloc, heap_caps_free);  // before any TLS connection exists
   Serial.begin(115200);
   delay(300);
-  Serial.println("boot");
+  logOut.printf("boot: reset reason %d (1 power-on, 3 software, 4 crash, 6/7 watchdog, 9 brownout)\n", esp_reset_reason());
   loadSettings();
   uiHome();
-  keyboard.begin();
-  mediaKeys.begin();
-  USB.productName("ServerPanel Macro Pad");
-  USB.begin();
   resetTouch();  // before the display starts
   initPanel();
   delay(300);
@@ -615,11 +646,11 @@ void setup() {
   ArduinoOTA.setPassword(OTA_PASSWORD);
   // Flash writes stall the PSRAM the panel scans out of, so the screen flickers (teal) during an update: go dark
   // instead. loop() sets the backlight again on its next frame if the update fails; on success the board reboots.
-  ArduinoOTA.onStart([] { ledcWrite(BL_PIN, 0); Serial.println("OTA: update starting"); });
-  ArduinoOTA.onEnd([] { Serial.println("OTA: done, rebooting"); });
-  ArduinoOTA.onError([](ota_error_t e) { Serial.printf("OTA: error %d\n", e); });
+  ArduinoOTA.onStart([] { ledcWrite(BL_PIN, 0); logOut.println("OTA: update starting"); });
+  ArduinoOTA.onEnd([] { logOut.println("OTA: done, rebooting"); });
+  ArduinoOTA.onError([](ota_error_t e) { logOut.printf("OTA: error %d\n", e); });
   configTzTime(TZ_INFO, "pool.ntp.org", "time.nist.gov");
-  companionBegin();
+  servicesBegin();
   printerBegin();
   radarBegin();
   spotifyBegin();
@@ -633,7 +664,7 @@ void loop() {
 
   static bool otaUp = false;
   if (WiFi.status() == WL_CONNECTED) {  // OTA needs the network: start it on the first connection
-    if (!otaUp) { ArduinoOTA.begin(); sdWebBegin(); otaUp = true; Serial.println("OTA: ready at " OTA_HOST ".local"); }
+    if (!otaUp) { ArduinoOTA.begin(); sdWebBegin(); otaUp = true; logOut.println("OTA: ready at " OTA_HOST ".local"); }
     ArduinoOTA.handle();
     sdWeb.handleClient();
   }
@@ -647,8 +678,7 @@ void loop() {
     if (asleep) { asleep = false; uiHome(); }  // waking only wakes, onto the panel's Function
     else if (g == GEST_TAP) {
       uiTap(tx, ty);
-      if (int m = uiTakeMacro(); m >= 0) sendMacro(m);
-      if (int k = uiTakeDeckPress(); k >= 0) companionPress(k);
+      if (int p = uiTakeNetPause(); p >= 0) servicesPause(p);
     }
     else if (g == GEST_SWIPE_UP) uiShowLauncher();
     else if (uiDrag(tx, ty, ex)) {}  // a sideways drag from a slider sets it, rather than changing page
@@ -660,13 +690,14 @@ void loop() {
   // Save settings 3 s after the last change, so tapping + a few times is one flash write, not several.
   if (uiTakeSettingsChanged()) saveAt = now + 3000;
   if (saveAt && int32_t(now - saveAt) >= 0) { saveAt = 0; saveSettings(); }
-  if (uiTakeRestart()) { saveSettings(); Serial.println("restarting (requested from settings)"); delay(100); ESP.restart(); }
+  if (uiTakeRestart()) { saveSettings(); logOut.println("restarting (requested from settings)"); delay(100); ESP.restart(); }
 
   // tick: once per wall-clock second (once NTP has synced, so panels change together) for history and page rotation.
   static time_t lastSec = 0;
   time_t sec = time(nullptr);
   bool tick = sec > 1700000000 ? sec != lastSec : now - lastTick >= 1000;
-  bool deckNew = companionPump();  // Stream Deck key images: redraw as soon as Companion changes one
+  servicesWant(uiJellyfinWanted(), uiNetworkWanted(), uiNetDevicesWanted());
+  bool posterNew = servicesPump();  // a Jellyfin poster arrived (Home shows the first stream's too)
   // The camera, the radar and Spotify each need a TLS connection (~35 KB of internal RAM) on top of the printer's MQTT
   // one; three at once ran the RAM out and wedged the link to the Wi-Fi co-processor until a reboot. So they take
   // turns: opening one stops the others at once (no 30 s linger), and it only connects once they have closed.
@@ -677,6 +708,7 @@ void loop() {
   if (camOn || spotOn) radarStop();
   if (camOn || radarOn) spotifyStop();
   printerCamWant(camOn && !radarOpen() && !spotifyOpen());
+  printerSnapAllow(!radarOn && !spotOn && !radarOpen() && !spotifyOpen() && !(sdUploadMs && now - sdUploadMs < 10000));
   bool camNew = printerCamPump();  // printer camera: a new frame while it's on screen
   spotifyWant(spotOn && !printerCamOpen() && !radarOpen());
   spotifyBrowse(uiSpotifyLibraryOpen(), uiSpotifyDevicesOpen());
@@ -698,14 +730,16 @@ void loop() {
   seenFetch = fetched; seenPrinter = reported; seenMin = minute;
   if (tap) followAt = now + 200;  // a tapped key is highlighted until the next frame: draw again to clear it
   bool follow = followAt && int32_t(now - followAt) >= 0;
-  bool draw = tap || deckNew || follow || (pending && now - lastDraw >= 900);
+  bool draw = tap || posterNew || follow || (pending && now - lastDraw >= 900);
   if (!draw && !tick) { delay(20); return; }
 
   portENTER_CRITICAL(&mux); d = shared; portEXIT_CRITICAL(&mux);
   printerRead(d.pr);  // kept apart from shared: the fetch task writes all of shared back after each round
+  servicesRead(d.jf, d.net);
   auto fresh = [&](uint32_t t, uint32_t maxAge) { return t && now - t < maxAge; };
   Status s{fresh(d.pcOk, 15000), fresh(d.nasOk, 15000), fresh(d.unraidOk, 90000), fresh(d.dockerOk, 45000),
-           WiFi.status() == WL_CONNECTED, bool(USB), companionUp(), printerUp(), printerCamUp(), radarUp(), spotifyUp()};
+           WiFi.status() == WL_CONNECTED, d.jf.known, d.net.piKnown, d.net.routerKnown, printerUp(), printerCamUp(), radarUp(),
+           spotifyUp()};
 
   if (tick) {  // history keeps recording while the screen sleeps
     // Internal RAM is the scarce kind (TLS, the Wi-Fi co-processor link): log each new low, to see what caused it.
@@ -713,19 +747,33 @@ void loop() {
     uint32_t low = ESP.getMinFreeHeap();
     if (low + 2048 < lowLogged) {
       lowLogged = low;
-      Serial.printf("RAM: new low %u KB (free now %u KB)\n", unsigned(low / 1024), unsigned(ESP.getFreeHeap() / 1024));
+      logOut.printf("RAM: new low %u KB (free now %u KB)\n", unsigned(low / 1024), unsigned(ESP.getFreeHeap() / 1024));
     }
     lastTick = now;
     lastSec = sec;
-    bool commit = now - lastSample >= settings.graphMin * 60000UL / HIST_N;  // 360 points per window
+    bool commit = now - lastSample >= uint32_t(uiGraphSlotMs());  // 360 points per window
     if (commit) lastSample = now;
-    uiSample(d, s, commit);
+    const long minute = sec > 1700000000 ? long(sec / 60) : -1;
+    historyCard(minute);  // before the samples: the first one with a minute needs the restored history
+    uiSample(d, s, commit, minute);
     if (settings.rotateSec && now - lastFlip >= settings.rotateSec * 1000UL) { uiNextPage(); lastFlip = now; draw = true; }
   }
 
   if (settings.sleepMin && now - lastTouch >= settings.sleepMin * 60000UL) {
-    if (!asleep) { asleep = true; ledcWrite(BL_PIN, 0); Serial.println("screen: sleeping"); }
-    return;  // nothing to draw on a dark screen
+    static int photoMin = -1;  // the minute the photo on screen went up
+    if (!asleep) { asleep = true; photoMin = -1; ledcWrite(BL_PIN, 0); logOut.println("screen: sleeping"); }
+    // The photo frame: with photos on the card, a new one each minute (with the time) instead of a dark screen.
+    // Night hours stay dark.
+    struct tm t;
+    const tm* clock = getLocalTime(&t, 0) ? &t : nullptr;
+    if (isNight(clock)) {
+      if (photoMin != -2) { photoMin = -2; ledcWrite(BL_PIN, 0); }
+    } else if (const int m = clock ? clock->tm_min : int(now / 60000); m != photoMin) {
+      photoMin = m;
+      if (uiPhoto(clock)) { present(); ledcWrite(BL_PIN, settings.brightness); }
+      else ledcWrite(BL_PIN, 0);
+    }
+    return;
   }
   if (!draw) return;
   lastDraw = now;
@@ -748,4 +796,5 @@ void loop() {
     sys.ageS[i] = !oks[i] ? UINT32_MAX : int32_t(now - oks[i]) > 0 ? (now - oks[i]) / 1000 : 0;
   uiDraw(d, s, clock, night, sys);
   present();
+  sdFonts();
 }

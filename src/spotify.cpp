@@ -7,6 +7,7 @@
 // open it don't spend its stack.
 #include "spotify.h"
 #include "config.h"
+#include "sdcard.h"
 #include "ui.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -80,7 +81,7 @@ static int request(const char* method, const String& url, const String& body, St
 }
 
 static void setError(const char* msg) {
-  Serial.printf("spotify: %s\n", msg);
+  logOut.printf("spotify: %s\n", msg);
   up = false;
   portENTER_CRITICAL(&mux);
   snprintf(state.error, sizeof state.error, "%s", msg);
@@ -145,17 +146,34 @@ static bool fetchImage(String url, String& jpg) {
   return got && jpg.length();
 }
 
+// Decoded images on the microSD card, by the image ID that ends each URL (Spotify's images never change under an ID):
+// a replay or another track from the album shows its art with no download or decode.
+// ponytail: never pruned (350 KB per album, 44 KB per cover); add an oldest-first cap if the card ever fills.
+static void artPath(char (&out)[112], const String& url, const char* kind) {
+  snprintf(out, sizeof out, "/sdcard/spotify/%s/%s", kind, url.c_str() + url.lastIndexOf('/') + 1);
+}
+
 static void setArt(const String& url) {
   if (url == artUrl) return;
   artUrl = url;
+  char path[112];
+  artPath(path, url, "art");
+  xSemaphoreTake(artLock, portMAX_DELAY);
+  uint32_t tint;
+  const bool cached = url.length() && sdLoadSprite(path, art, SPOTIFY_ART, SPOTIFY_ART, UINT32_MAX, &tint);
+  if (cached) { artTint = tint; artFresh = true; }
+  xSemaphoreGive(artLock);
+  if (cached) return;
   String jpg;
   bool got = fetchImage(url, jpg);
-  if (got) Serial.printf("spotify: album art %u KB (RAM free %u KB, lowest %u KB)\n", unsigned(jpg.length() / 1024),
+  if (got) logOut.printf("spotify: album art %u KB (RAM free %u KB, lowest %u KB)\n", unsigned(jpg.length() / 1024),
                          ESP.getFreeHeap() / 1024, ESP.getMinFreeHeap() / 1024);
   xSemaphoreTake(artLock, portMAX_DELAY);
-  if (!got || !uiSpotifyDecode(art, (const uint8_t*)jpg.c_str(), jpg.length(), artTint)) art.deleteSprite();  // none: a placeholder
+  const bool decoded = got && uiSpotifyDecode(art, (const uint8_t*)jpg.c_str(), jpg.length(), artTint);
+  if (!decoded) art.deleteSprite();  // none: a placeholder
   artFresh = true;
   xSemaphoreGive(artLock);
+  if (decoded) sdSaveSprite(path, art, artTint);  // only this task changes art, so no lock needed to read it
   if (url.length() && !got) artUrl = "";  // try again next poll
 }
 
@@ -187,7 +205,7 @@ static bool getJson(const String& url, JsonDocument& doc, const JsonDocument& fi
     JsonDocument e(&psram);
     const char* m = code > 0 && !deserializeJson(e, r) ? e["error"]["message"] | "" : "";
     snprintf(lastError, sizeof lastError, code > 0 ? "Spotify: HTTP %d %s" : "No answer from Spotify", code, m);
-    Serial.printf("spotify: GET %s -> HTTP %d %s\n", url.c_str() + 27, code, m);
+    logOut.printf("spotify: GET %s -> HTTP %d %s\n", url.c_str() + 27, code, m);
     return false;
   }
   return !deserializeJson(doc, r, DeserializationOption::Filter(filter));
@@ -280,7 +298,7 @@ static void fetchLibrary() {
     }
   lib.nLists = m;
   lib.known = true;
-  Serial.printf("spotify: library: %d recent, %d playlists\n", n, m);
+  logOut.printf("spotify: library: %d recent, %d playlists\n", n, m);
   xSemaphoreTake(artLock, portMAX_DELAY);
   libShared = lib;
   libFresh = true;
@@ -293,11 +311,19 @@ static void fetchCover() {
   while (nextCover < SPOTIFY_ITEMS && !libCover[nextCover].length()) nextCover++;
   if (nextCover >= SPOTIFY_ITEMS || coverIdx >= 0) return;
   const int i = nextCover++;
+  char path[112];
+  artPath(path, libCover[i], "cover");
+  xSemaphoreTake(artLock, portMAX_DELAY);
+  bool ok = sdLoadSprite(path, cover, SPOTIFY_COVER, SPOTIFY_COVER, UINT32_MAX);  // ok, not coverIdx: loop() resets it
+  if (ok) coverIdx = i;
+  xSemaphoreGive(artLock);
+  if (ok) return;
   String jpg;
   if (!fetchImage(libCover[i], jpg)) return;
   xSemaphoreTake(artLock, portMAX_DELAY);
-  if (uiSpotifyCoverDecode(cover, (const uint8_t*)jpg.c_str(), jpg.length())) coverIdx = i;
+  if ((ok = uiSpotifyCoverDecode(cover, (const uint8_t*)jpg.c_str(), jpg.length()))) coverIdx = i;
   xSemaphoreGive(artLock);
+  if (ok) sdSaveSprite(path, cover);
 }
 
 static void fetchDevices() {
@@ -336,14 +362,14 @@ static void playContext(int i) {
     if (pick >= 0) code = request("PUT", "https://api.spotify.com/v1/me/player/play?device_id=" + devId[pick], body, &reply);
     else setError("No device: open Spotify on a phone, PC or speaker");
   }
-  Serial.printf("spotify: play %s -> HTTP %d\n", libUri[i].c_str(), code);
+  logOut.printf("spotify: play %s -> HTTP %d\n", libUri[i].c_str(), code);
 }
 
 static void moveTo(int i) {
   if (i < 0 || i >= devs.n) return;
   String reply;
   int code = request("PUT", "https://api.spotify.com/v1/me/player", "{\"device_ids\":[\"" + devId[i] + "\"],\"play\":true}", &reply);
-  Serial.printf("spotify: play on %s -> HTTP %d\n", devs.d[i].name, code);
+  logOut.printf("spotify: play on %s -> HTTP %d\n", devs.d[i].name, code);
   devAt = millis() + 1000;  // show the move soon
 }
 
@@ -371,7 +397,7 @@ static bool poll() {
   if (code == 200) {  // 204: no device playing or paused
     JsonDocument doc(&psram);
     if (DeserializationError e = deserializeJson(doc, reply, DeserializationOption::Filter(filter))) {
-      Serial.printf("spotify: JSON: %s\n", e.c_str());
+      logOut.printf("spotify: JSON: %s\n", e.c_str());
       return false;
     }
     JsonVariantConst dev = doc["device"], item = doc["item"];
@@ -389,7 +415,7 @@ static bool poll() {
     snprintf(now, sizeof now, "%s/%d/%d", s.device, s.canVolume, s.volume >= 0);
     if (strcmp(now, logged)) {
       strcpy(logged, now);
-      Serial.printf("spotify: playing on %s, volume %s\n", s.device,
+      logOut.printf("spotify: playing on %s, volume %s\n", s.device,
                     s.canVolume && s.volume >= 0 ? "settable" : s.canVolume ? "not reported" : "fixed by the device");
     }
     if (item.isNull()) {  // an ad, or something the API doesn't describe
@@ -461,7 +487,7 @@ static void send(const Cmd& c) {
   if (code >= 200 && code < 300 && c.cmd == SP_LIKE) liked = c.arg;
   // Errors: mostly 404 (no active device) or 403 (the device or track doesn't allow it). The next poll undoes the tap.
   JsonDocument doc(&psram);
-  Serial.printf("spotify: %s %s -> HTTP %d %s\n", method, url.substring(api.length()).c_str(), code,
+  logOut.printf("spotify: %s %s -> HTTP %d %s\n", method, url.substring(api.length()).c_str(), code,
                 deserializeJson(doc, reply) ? "" : (const char*)(doc["error"]["message"] | ""));
 }
 
@@ -497,7 +523,7 @@ static void task(void*) {
   closeAll();
   Cmd c;
   while (xQueueReceive(cmds, &c, 0) == pdTRUE) {}  // taps on a screen that's gone
-  Serial.printf("spotify: stopped (RAM free %u KB, lowest %u KB)\n", ESP.getFreeHeap() / 1024, ESP.getMinFreeHeap() / 1024);
+  logOut.printf("spotify: stopped (RAM free %u KB, lowest %u KB)\n", ESP.getFreeHeap() / 1024, ESP.getMinFreeHeap() / 1024);
   active = false;
   running = false;
   vTaskDelete(nullptr);

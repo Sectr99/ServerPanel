@@ -32,7 +32,7 @@
 // --- Display tuning ---
 #define GRAPH_MINUTES 15  // default graph window: 15 / 30 / 60. Changeable in settings
 #define START_PAGE 0      // default server stats page: 0 desktop, 1 NAS, 2 storage, 3 docker
-#define PANEL_FUNCTION 0  // default Function (what the panel shows at start-up): 0 server stats, 1 macro pad, 2 launcher, 3 stream deck, 4 weather radar, 5 spotify
+#define PANEL_FUNCTION 0  // default Function (what the panel shows at start-up): 0 server stats, 1 Jellyfin, 2 Home, 3 network, 4 weather radar, 5 Spotify, 6 printer
 #define PAGE_SECONDS 0     // default auto-rotate (s); 0 = off. Changeable in settings
 #define TOUCH_FLIP_X 1     // this board's touch panel is mounted 180 degrees from the display
 #define TOUCH_FLIP_Y 1
@@ -51,16 +51,15 @@
 #define BL_DAY      160    // backlight PWM, 0-255
 #define BL_NIGHT    40     // backlight in night mode
 
-// --- Stream Deck: a Bitfocus Companion surface over its Satellite API (Companion 3.4+; PNG keys need 4.x) ---
-// Companion's address (the PC or the NAS container running it). Empty = deck off. Port 16622 is Companion's default.
-#define COMPANION_HOST PC_HOST  // Companion runs on the desktop
-#define COMPANION_PORT 16622
-
 // --- 3D printer: Bambu Lab P1S over its LAN MQTT broker (printer.cpp). Leave PRINTER_IP empty to turn it off ---
 // IP and LAN access code: the printer's Settings > WLAN/Network. Serial number: Settings > Device.
 #define PRINTER_IP   "192.168.1.19"
 #define PRINTER_SN   ""
 #define PRINTER_CODE ""  // LAN access code
+// The one panel that saves a timelapse frame per layer to its microSD card (its chip MAC, as in ota.ini and the boot
+// log's "printer: panel" line); "" = none.
+// One only: the printer's camera takes few connections.
+#define TIMELAPSE_MAC ""
 #define PRINTER_NAME "P1S"
 #define PRINTER_SUB  "Bambu Lab 3D printer"
 
@@ -71,25 +70,23 @@
 #define RADAR_LAT   39.0997f
 #define RADAR_LON   -94.5786f
 
-// --- Macro pad: a USB keyboard on the board's USB-A port (connect it to the PC with a USB-A to USB-A cable) ---
-// {label, hint, MK_KEY, modifiers, key[, icon]} or {label, hint, MK_MEDIA, 0, media key[, icon]}. Icons: ICON_*
-// names from src/fonts/icons.h (add others to ICONS in tools/mkfonts.py); media keys default to their own. Key codes are HID usages:
-// A-Z = 0x04-0x1D, 1-9 = 0x1E-0x26, 0 = 0x27, Esc = 0x29, F1-F12 = 0x3A-0x45, F13-F24 = 0x68-0x73.
-// F13-F24 exist on no real keyboard, so any app can bind them without clashing. Media: next 0xB5, previous 0xB6,
-// play/pause 0xCD, mute 0xE2, volume up 0xE9, volume down 0xEA. 12 keys fill a 4 x 3 grid.
-#define MACRO_KEYS {                                                        \
-    {"Previous", "media", MK_MEDIA, 0, 0xB6},                               \
-    {"Play / Pause", "media", MK_MEDIA, 0, 0xCD},                           \
-    {"Next", "media", MK_MEDIA, 0, 0xB5},                                   \
-    {"Mute", "media", MK_MEDIA, 0, 0xE2},                                   \
-    {"Volume -", "media", MK_MEDIA, 0, 0xEA},                               \
-    {"Volume +", "media", MK_MEDIA, 0, 0xE9},                               \
-    {"Mic Mute", "Win+Alt+K", MK_KEY, MOD_GUI | MOD_ALT, 0x0E, ICON_MIC_OFF_FILL},             \
-    {"Snip", "Win+Shift+S", MK_KEY, MOD_GUI | MOD_SHIFT, 0x16, ICON_SCREENSHOT_REGION},             \
-    {"Task Manager", "Ctrl+Shift+Esc", MK_KEY, MOD_CTRL | MOD_SHIFT, 0x29, ICON_MONITORING}, \
-    {"Desktop", "Win+D", MK_KEY, MOD_GUI, 0x07, ICON_DESKTOP_WINDOWS_FILL},                            \
-    {"Lock PC", "Win+L", MK_KEY, MOD_GUI, 0x0F, ICON_LOCK_FILL},                            \
-    {"Custom", "F13: bind it in any app", MK_KEY, 0, 0x68, ICON_KEYBOARD_COMMAND_KEY}}
+// --- Jellyfin app: the media server's API. Empty JELLYFIN_KEY = off ---
+// An API key from Jellyfin's Dashboard > API Keys.
+#define JELLYFIN_URL "http://192.168.1.99:8096"
+#define JELLYFIN_KEY ""
+
+// --- Network app: Pi-hole 6 and the router. Empty = that half off ---
+// Pi-hole's web address (as in your browser, without /admin) and an app password (Settings > Web interface / API >
+// Configure app password); leave the password empty if the Pi-hole has none.
+#define PIHOLE_URL      ""
+#define PIHOLE_PASSWORD ""
+// A second Pi-hole (optional): its numbers are added to the first's. Blank = none.
+#define PIHOLE2_URL      ""
+#define PIHOLE2_PASSWORD ""
+// A Netgear router's SOAP interface (the one Home Assistant's Netgear integration uses), logged in as admin. Leave its
+// Dynamic QoS off: per-device traffic needs it, but it slows the router. Empty ROUTER_PASSWORD = off.
+#define ROUTER_HOST     "192.168.1.1"
+#define ROUTER_PASSWORD ""
 
 // --- Spotify app: now playing and controls over the Spotify Web API. Empty SPOTIFY_REFRESH = off ---
 // Your own Spotify developer app (its owner needs Premium) and a refresh token from tools/spotify_auth.py: see the

@@ -6,6 +6,9 @@
 #include <stdint.h>
 
 constexpr int W = 1024, H = 600, HIST_N = 360, MAX_DISKS = 16, MAX_CTR = 16;
+// Settings.graphMin: minutes for the short windows, these codes for the long ones (it's a byte).
+constexpr uint8_t GRAPH_6H = 200, GRAPH_24H = 201, GRAPH_7D = 202;
+inline int graphMinutes(uint8_t g) { return g == GRAPH_6H ? 360 : g == GRAPH_24H ? 1440 : g == GRAPH_7D ? 10080 : g; }
 
 struct Disk { char name[10]; float pct; float temp; float sizeTB; };
 struct Container { char name[28]; char status[12]; char uptime[14]; float cpu; float memMB; };
@@ -17,6 +20,59 @@ struct Printer {
   uint32_t err = 0;
   char state[12] = "", name[48] = "", fil[12] = "";  // fil: external spool type, e.g. "PLA"
 };
+// Jellyfin app: what's playing on the media server, what was added, the library's size (services.cpp polls the API).
+// Posters: JF_STREAMS slots of JF_BIG_W x JF_BIG_H for the streams, then JF_LATEST of JF_POSTER_W x JF_POSTER_H for the
+// newest items; the task decodes one at a time (uiPosterDecode) and hands it over with the item id it shows.
+constexpr int JF_STREAMS = 4, JF_LATEST = 14, JF_BIG_W = 200, JF_BIG_H = 300, JF_POSTER_W = 128, JF_POSTER_H = 180;
+struct JfStream {
+  char title[64], sub[64];     // "The Expanse" + "S3 / E5 / Triple Point", or a movie and its year
+  char user[24], device[40];
+  char method[16];             // "Direct play", "Direct stream" or "Transcode"
+  char video[24];              // "1080p HEVC", or what a transcode makes: "4K -> 1080p"
+  bool paused;
+  uint32_t posMs, durMs;
+  char poster[36];             // the item whose poster shows (a series for an episode)
+};
+struct JfItem { char title[56], sub[32], poster[36]; };
+struct Jellyfin {
+  bool known = false;          // the sessions call has answered
+  int nStreams = 0, nTranscode = 0;
+  JfStream s[JF_STREAMS];
+  int movies = -1, shows = -1, episodes = -1;
+  int nLatest = 0;
+  JfItem latest[JF_LATEST];
+  char error[64] = "";
+};
+bool uiPosterDecode(LGFX_Sprite& dst, const uint8_t* jpg, size_t len, int w, int h);  // the services task's
+void uiPoster(int slot, const char* id, const LGFX_Sprite& pic);  // from loop()
+bool uiJellyfinWanted();       // the Jellyfin app is showing (the task fetches the newest items' posters then)
+
+// Network app: Pi-hole 6 (queries, blocking, its 24 h history, top lists) and the router's SOAP interface (devices,
+// the traffic meter), both polled by services.cpp.
+constexpr int NET_HIST = 144, NET_TOP = 5, NET_DEVS = 40;  // 144 x 10 min = 24 h
+struct NetDev { char name[32], ip[16], link[8]; int8_t signal; int queries; };  // link: "5GHz", "2.4GHz", "wired"
+struct NetTop { char name[40]; int count; };
+struct NetStats {
+  bool piKnown = false;        // at least one Pi-hole answers
+  uint8_t piN = 0, piUp = 0;   // Pi-holes set up, and answering (their numbers are added together)
+  int queries = -1, blocked = -1, clients = -1;
+  float pctBlocked = NAN;
+  bool blocking = true;
+  int pausedS = 0;             // seconds left of a pause; 0 = blocking or off without a timer
+  int nHist = 0;
+  uint16_t histTotal[NET_HIST], histBlocked[NET_HIST];  // oldest first
+  int nTopBlocked = 0, nTopClients = 0;
+  NetTop topBlocked[NET_TOP], topClients[NET_TOP];
+  bool routerKnown = false;
+  float todayDownMB = NAN, todayUpMB = NAN, downBps = NAN, upBps = NAN;  // rates: from the traffic meter's change
+  int nDevs = 0, nWifi = 0, nWired = 0;
+  NetDev dev[NET_DEVS];        // most DNS queries first
+  char piError[48] = "", routerError[48] = "";
+};
+bool uiNetworkWanted();        // the Network app is showing (Pi-hole is polled faster then)
+bool uiNetDevicesWanted();     // the Network app's Devices tab is showing (the task polls the device list then)
+int uiTakeNetPause();          // once after the pause button: seconds to pause blocking for, 0 = resume; else -1
+
 struct Data {
   float pcCpu = NAN, pcCpuT = NAN, pcGpu = NAN, pcGpuT = NAN, pcRam = NAN;
   float nasCpu = NAN, nasCpuT = NAN, nasGpu = NAN, nasGpuT = NAN, nasRam = NAN, nasRx = NAN, nasTx = NAN;  // rx/tx in bit/s
@@ -25,19 +81,30 @@ struct Data {
   Container ctr[MAX_CTR]; int nCtr = 0;  // sorted by name
   uint32_t pcOk = 0, nasOk = 0, unraidOk = 0, dockerOk = 0;  // millis() of last success
   Printer pr;
+  Jellyfin jf;  // these three come from their own tasks: loop() copies them in after taking shared
+  NetStats net;
 };
 
 // Saved in settings by number (startPage): only append.
 enum Page { PAGE_PC, PAGE_NAS, PAGE_STORAGE, PAGE_DOCKER, PAGE_PRINTER, PAGE_COUNT };
+// Server Stats' tabs. PAGE_PRINTER stays only so saved numbers keep their meaning: the printer is its own app now.
+constexpr int STATS_PAGES = PAGE_PRINTER;
 
-// usb: a PC has mounted the macro pad keyboard. deck: Companion has accepted the Stream Deck surface.
+// jellyfin, pihole, router: that source's last answer (services.cpp) was a good one.
 // printer: connected to the printer's MQTT broker and it has sent a report. cam: a camera frame arrived in the last 5 s.
 // radar: the radar loop was fetched from NOAA in the last 15 min. spotify: Spotify's last answer was a good one.
-struct Status { bool pc, nas, unraid, docker, wifi, usb, deck, printer, cam, radar, spotify; };
+struct Status { bool pc, nas, unraid, docker, wifi, jellyfin, pihole, router, printer, cam, radar, spotify; };
 
 extern LGFX_Sprite spr;  // the frame being drawn
 
-void uiSample(const Data& d, const Status& s, bool commit);  // call every frame; commit = close this graph slot
+// Call every frame; commit = close this graph slot (every uiGraphSlotMs()); minute = minutes since 1970, or -1 until
+// the clock is set (the long graph windows wait for it).
+void uiSample(const Data& d, const Status& s, bool commit, long minute);
+int uiGraphSlotMs();
+// Graph history to and from the card (main.cpp does the file): a malloc'd buffer (nullptr before the clock is set),
+// and back. Load once the clock is set; it fills the time since the save with empty points.
+uint8_t* uiHistorySave(size_t& len);
+bool uiHistoryLoad(const uint8_t* buf, size_t len, long minute);
 // Settings adjustable on the panel (gear icon), saved to flash by main.cpp. First-boot defaults: config.h.
 struct Settings {
   uint8_t version;                // bump if this layout changes, so an old saved copy is ignored
@@ -50,7 +117,7 @@ struct Settings {
   uint8_t clock24;
   // Appended later. Only ever add fields at the end: an older saved copy loads its prefix and keeps
   // these at their defaults.
-  uint8_t graphMin;               // graph window: 15 / 30 / 60 minutes (360 points either way)
+  uint8_t graphMin;               // graph window: 15 / 30 / 60 minutes, or GRAPH_6H/24H/7D (360 points either way)
   uint8_t startPage;              // server stats page shown when that app opens at start-up or on waking
   uint8_t function;               // Function: what this panel shows at start-up and on waking (see below)
   char radarZip[6];               // weather radar location: the ZIP the user entered, and what it looked up to
@@ -58,17 +125,10 @@ struct Settings {
   float radarLat, radarLon;
   uint8_t radarZoom;              // index into RADAR_ZOOMS
 };
-// Saved in settings by number: only append. All but FN_LAUNCHER double as app ids.
-enum Function : uint8_t { FN_STATS, FN_MACRO, FN_LAUNCHER, FN_DECK, FN_RADAR, FN_SPOTIFY, FN_COUNT };
+// Saved in settings by number: only append. All but FN_LAUNCHER double as app ids. Jellyfin and Network took over the
+// numbers of the macro pad (1) and the Stream Deck (3), so a panel that opened to one of those opens to its successor.
+enum Function : uint8_t { FN_STATS, FN_JELLYFIN, FN_LAUNCHER, FN_NETWORK, FN_RADAR, FN_SPOTIFY, FN_PRINTER, FN_COUNT };
 
-// Macro pad keys (config.h MACRO_KEYS). kind MK_KEY: modifiers + a HID keyboard usage; MK_MEDIA: a consumer
-// (media) usage. main.cpp sends them over USB; ui.cpp only draws them.
-enum : uint8_t { MK_KEY, MK_MEDIA };
-enum : uint8_t { MOD_CTRL = 0x01, MOD_SHIFT = 0x02, MOD_ALT = 0x04, MOD_GUI = 0x08 };  // GUI = Windows key
-// icon: an ICON_* string (src/fonts/icons.h; add new names to ICONS in tools/mkfonts.py); none = the media key's own.
-struct Macro { const char* label; const char* hint; uint8_t kind, mods; uint16_t code; const char* icon = nullptr; };
-extern const Macro MACROS[];
-extern const int N_MACROS;
 extern Settings settings;
 
 // Shown on the settings page. Ages in seconds since a source last answered; UINT32_MAX = never.
@@ -77,6 +137,8 @@ struct SysInfo { int rssi; char ip[16]; uint32_t uptimeS, heapKB, psramKB; uint3
 // Fonts for what Inter lacks (Japanese, accented Latin) from dir: <role>.vlw files from tools/mkfonts.py sd, e.g. on
 // the microSD card. Returns how many roles got one; text falls back to them from then on.
 int uiLoadExtraFonts(const char* dir);
+bool uiPhoto(const tm* clock);  // draws the next <card>/photos/*.jpg with the time; false = no photos
+void uiSetCardDir(const char* dir);  // the microSD card (main.cpp: /sdcard): Docker icons, print history
 void uiDraw(const Data& d, const Status& s, const tm* clock, bool night, const SysInfo& sys);  // clock = nullptr until NTP syncs
 bool uiTakeSettingsChanged();  // true once after the user changes a setting (main.cpp saves it)
 bool uiTakeRestart();          // true once after "Restart panel" is confirmed
@@ -87,13 +149,6 @@ void uiNextPage();           // for timed rotation (PAGE_SECONDS)
 void uiShowPage(Page p);     // jump straight to a page, closing any detail view; PAGE_COUNT = the launcher
 void uiShowLauncher();       // home screen (swipe up): a tile per app
 void uiHome();               // the panel's Function (settings): at start-up and on waking
-int uiTakeMacro();           // index into MACROS once after a macro key is tapped, else -1
-
-// Stream Deck (Bitfocus Companion Satellite surface): DECK_COLS x DECK_ROWS keys, each a DECK_PX square image
-// drawn by Companion. main.cpp runs the connection (companion.cpp); ui.cpp only decodes and draws the images.
-constexpr int DECK_COLS = 5, DECK_ROWS = 3, DECK_KEYS = DECK_COLS * DECK_ROWS, DECK_PX = 160;
-void uiDeckKey(int key, const uint8_t* data, size_t len, bool png);  // png, or raw RGB888 DECK_PX square; len 0 = blank
-int uiTakeDeckPress();       // key index once after a deck key is tapped, else -1
 
 // Printer camera. uiCamDecode decodes a JPEG at exactly half size into dst; it touches nothing else, so the camera
 // task calls it, keeping the decode off loop()'s task. uiCamFrame then copies that picture in (call it from the

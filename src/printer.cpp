@@ -13,6 +13,8 @@
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include "psram_json.h"
+#include "sdcard.h"
+#include <esp_mac.h>
 
 static Printer cur;  // this task's working copy, merged from each report
 static Printer shared;
@@ -29,6 +31,52 @@ template <class T> static void take(JsonObjectConst r, const char* k, T& v) {
 }
 static void takeStr(JsonObjectConst r, const char* k, char* buf, size_t n) {
   if (const char* s = r[k]) snprintf(buf, n, "%s", s);
+}
+
+// ---------- print history and timelapse ----------
+// Every panel appends each finished or failed print to /sdcard/prints.csv (the printer page's job card lists them):
+//   start epoch,end epoch,FINISH|FAILED,layers,name
+// One panel (TIMELAPSE_MAC in config.h; several would fight over the printer's camera) also saves a camera frame per
+// layer to /sdcard/timelapse/<start> <name>/<layer>.jpg; tools/SDCARD.md has the ffmpeg line that makes the video.
+// ponytail: a print already running at boot is dated from the boot.
+static volatile bool lapse = false;                 // this panel records the timelapse
+static volatile bool snapWant = false;       // the camera task should grab a frame for snapPath
+static volatile bool snapAllowed = false;    // main.cpp: no radar or Spotify connection, no upload (printerSnapAllow)
+static char snapPath[112];
+static time_t jobStart = 0;
+static int jobLayer = 0;
+static char jobDir[96];
+
+static void jobEvents() {
+  const bool busy = !strcmp(cur.state, "RUNNING") || !strcmp(cur.state, "PAUSE") || !strcmp(cur.state, "PREPARE");
+  const time_t now = time(nullptr);
+  if (busy && !jobStart && now > 1700000000) {
+    jobStart = now;
+    logOut.printf("printer: print started%s\n", lapse ? ", recording a timelapse" : "");
+    jobLayer = 0;
+    char name[48];
+    snprintf(name, sizeof name, "%s", cur.name);
+    for (char* c = name; *c; c++) if (strchr("/\\:*?\"<>|", *c)) *c = '_';
+    tm lt;
+    localtime_r(&now, &lt);
+    char when[24];
+    strftime(when, sizeof when, "%Y-%m-%d_%H%M", &lt);
+    snprintf(jobDir, sizeof jobDir, "/sdcard/timelapse/%s %s", when, name);
+  }
+  if (lapse && jobStart && !strcmp(cur.state, "RUNNING") && cur.layer > jobLayer && !snapWant) {
+    jobLayer = cur.layer;
+    snprintf(snapPath, sizeof snapPath, "%s/%05d.jpg", jobDir, cur.layer);
+    snapWant = true;
+  }
+  if (!busy && jobStart) {
+    if (sdReady() && (!strcmp(cur.state, "FINISH") || !strcmp(cur.state, "FAILED")))
+      if (FILE* f = fopen("/sdcard/prints.csv", "a")) {  // a line is tiny: fine between MQTT reports
+        fprintf(f, "%lld,%lld,%s,%d,%s\n", (long long)jobStart, (long long)now, cur.state, cur.layers, cur.name);
+        fclose(f);
+      }
+    logOut.printf("printer: print %s: %s\n", cur.state, cur.name);
+    jobStart = 0;
+  }
 }
 
 static JsonDocument filter;  // the fields shown: a full report is 20-30 KB of JSON, of which ~20 values are used
@@ -52,6 +100,7 @@ static void onReport(char*, byte* p, unsigned n) {
     if (const char* s = r[fanKeys[i]]) cur.fan[i] = (atoi(s) * 100 / 15 + 5) / 10 * 10;
   portENTER_CRITICAL(&mux); shared = cur; portEXIT_CRITICAL(&mux);
   lastMs = millis();
+  jobEvents();
 }
 
 static void task(void*) {
@@ -76,21 +125,21 @@ static void task(void*) {
       if (wasUp) {
         mqtt.disconnect();
         net.stop();  // frees the TLS buffers, whatever state the connection was in
-        Serial.println("printer: paused while the radar is open");
+        logOut.println("printer: paused while the radar is open");
       }
       wasUp = up = false;
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
     if (!mqtt.connected()) {
-      if (wasUp) Serial.println("printer: disconnected");
+      if (wasUp) logOut.println("printer: disconnected");
       wasUp = up = false;
       if (!mqtt.connect(id, "bblp", PRINTER_CODE)) {
-        Serial.printf("printer: MQTT connect failed (%d)\n", mqtt.state());
+        logOut.printf("printer: MQTT connect failed (%d)\n", mqtt.state());
         vTaskDelay(pdMS_TO_TICKS(10000));
         continue;
       }
-      Serial.printf("printer: connected to " PRINTER_IP " (RAM free %u KB, lowest %u KB)\n", ESP.getFreeHeap() / 1024,
+      logOut.printf("printer: connected to " PRINTER_IP " (RAM free %u KB, lowest %u KB)\n", ESP.getFreeHeap() / 1024,
                     ESP.getMinFreeHeap() / 1024);
       wasUp = up = true;
       mqtt.subscribe("device/" PRINTER_SN "/report");
@@ -113,6 +162,16 @@ static WiFiClientSecure cam;
 
 static void camClose() { cam.stop(); camOpen = false; }
 
+// A grabbed timelapse frame, written once the camera has closed (never while a stream comes in).
+static uint8_t* snap = nullptr;
+static size_t snapLen = 0;
+static char snapSaving[112];
+static void snapWrite() {
+  if (!snapLen || camOpen || !snapAllowed) return;
+  if (!sdSaveFile(snapSaving, snap, snapLen)) logOut.printf("printer: couldn't save %s\n", snapSaving + 7);
+  snapLen = 0;
+}
+
 static bool readN(uint8_t* p, size_t n) {
   uint32_t t = millis();
   while (n) {
@@ -128,15 +187,19 @@ static void camTask(void*) {
   uint8_t* jpg = (uint8_t*)ps_malloc(JPG_MAX);
   cam.setInsecure();
   for (;;) {
-    bool want = camWantMs && millis() - camWantMs < 30000 && WiFi.status() == WL_CONNECTED;
+    if (lapse && !snap) snap = (uint8_t*)ps_malloc(JPG_MAX);
+    const bool live = camWantMs && millis() - camWantMs < 30000;  // on screen
+    const bool grab = snap && snapWant && !snapLen && (live || snapAllowed);
+    bool want = (live || grab) && WiFi.status() == WL_CONNECTED;
     if (!want) {
-      if (camOpen) { camClose(); Serial.println("printer: camera stopped"); }
+      if (camOpen) { camClose(); logOut.println("printer: camera stopped"); }
+      snapWrite();
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
     if (!cam.connected()) {
       if (!cam.connect(PRINTER_IP, 6000)) {
-        Serial.println("printer: camera connect failed (is LAN Only Liveview on?)");
+        logOut.println("printer: camera connect failed (is LAN Only Liveview on?)");
         vTaskDelay(pdMS_TO_TICKS(10000));
         continue;
       }
@@ -146,7 +209,7 @@ static void camTask(void*) {
       memcpy(login + 48, PRINTER_CODE, std::min(strlen(PRINTER_CODE), size_t(32)));
       cam.write(login, sizeof login);
       camOpen = true;
-      Serial.printf("printer: camera streaming (RAM free %u KB, lowest %u KB)\n", ESP.getFreeHeap() / 1024,
+      logOut.printf("printer: camera streaming (RAM free %u KB, lowest %u KB)\n", ESP.getFreeHeap() / 1024,
                     ESP.getMinFreeHeap() / 1024);
     }
     uint8_t hdr[16];
@@ -155,6 +218,13 @@ static void camTask(void*) {
     if (len < 4 || len > JPG_MAX || !readN(jpg, len)) { camClose(); continue; }
     if (jpg[0] != 0xFF || jpg[1] != 0xD8) continue;  // not a JPEG
     camLastMs = millis();
+    if (grab) {  // a timelapse frame: kept as it came, written once the camera closes
+      memcpy(snap, jpg, len);
+      snapLen = len;
+      memcpy(snapSaving, snapPath, sizeof snapSaving);
+      snapWant = false;
+      if (!live) { camClose(); snapWrite(); continue; }
+    }
     // Another frame already waiting means we're behind (frames queue up during a Wi-Fi hiccup, then arrive in a
     // burst): skip this one and decode only the newest. Decoding a burst back to back starved the idle task on core
     // 0 for 5 s and tripped the task watchdog.
@@ -167,6 +237,7 @@ static void camTask(void*) {
 }
 
 void printerCamWant(bool on) { if (on) camWantMs = millis(); }
+void printerSnapAllow(bool on) { snapAllowed = on; }
 void printerCamStop() { camWantMs = 0; }
 bool printerCamOpen() { return camOpen; }
 bool printerCamUp() { return camLastMs && int32_t(millis() - camLastMs) < 5000; }  // signed: a frame may land mid-call
@@ -182,6 +253,12 @@ bool printerCamPump() {
 void printerBegin() {
   if (!*PRINTER_IP) return;
   camLock = xSemaphoreCreateMutex();
+  uint8_t m[6];  // the P4's own MAC (as esptool and ota.ini show it), not the Wi-Fi co-processor's
+  esp_efuse_mac_get_default(m);
+  char mac[18];
+  snprintf(mac, sizeof mac, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
+  lapse = *TIMELAPSE_MAC && !strcasecmp(mac, TIMELAPSE_MAC);
+  logOut.printf("printer: panel %s%s\n", mac, lapse ? " records the timelapse" : "");
   xTaskCreatePinnedToCore(task, "printer", 16384, nullptr, 1, nullptr, 0);  // TLS handshakes need a deep stack
   // Idle priority, like the radar task: JPEG decoding is long CPU work, and this way the idle task (which the 5 s task
   // watchdog checks) always gets its turn, while the data, MQTT and network tasks come first.

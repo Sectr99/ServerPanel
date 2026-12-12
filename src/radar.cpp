@@ -13,6 +13,7 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include "psram_json.h"
+#include "sdcard.h"
 
 static constexpr int FRAMES = 10, STEP_MIN = 6;  // the past hour, a frame every 6 minutes
 static constexpr uint32_t REFRESH_MS = 5 * 60000, FRAME_MS = 1000, HOLD_MS = 3000;  // the latest frame holds longer
@@ -58,7 +59,7 @@ static bool fetch(HTTPClient& http, WiFiClient& net, const String& url, uint8_t*
     int code = http.GET();
     if (code <= 0 && reused) { http.end(); net.stop(); continue; }
     if (code != 200) {
-      Serial.printf("radar: %s -> HTTP %d\n", url.substring(0, 90).c_str(), code);
+      logOut.printf("radar: %s -> HTTP %d\n", url.substring(0, 90).c_str(), code);
       http.end();
       return false;
     }
@@ -126,7 +127,7 @@ static void lookupZip(const char* zip) {
       }
     }
   }  // a 404 is the service's "no such ZIP"
-  Serial.printf("radar: ZIP %s -> %s\n", zip, ok ? place : "not found");
+  logOut.printf("radar: ZIP %s -> %s\n", zip, ok ? place : "not found");
   xSemaphoreTake(lock, portMAX_DELAY);
   answer = {true, ok, {}, {}, lat, lon};
   snprintf(answer.zip, sizeof answer.zip, "%s", zip);
@@ -149,7 +150,7 @@ static bool getWx(const String& url, JsonDocument& doc, const JsonDocument& filt
   size_t len;
   if (!fetchTls(url, buf, cap, len)) return false;
   DeserializationError e = deserializeJson(doc, buf, len, DeserializationOption::Filter(filter));
-  if (e) Serial.printf("radar: weather JSON: %s\n", e.c_str());
+  if (e) logOut.printf("radar: weather JSON: %s\n", e.c_str());
   return !e;
 }
 
@@ -280,13 +281,69 @@ static void updateWeather(const View& v) {
         }
       wxWork->nAlerts = n;
       wxWork->alertsKnown = true;
-      if (n) Serial.printf("radar: %d NWS alert(s), first: %s\n", n, wxWork->alerts[0].event);
+      if (n) logOut.printf("radar: %d NWS alert(s), first: %s\n", n, wxWork->alerts[0].event);
       publishWx();
       wxAlertAt = millis() + 2 * 60000;
     } else {
       wxAlertAt = millis() + 60000;
     }
   }
+}
+
+// ---------- cache on the microSD card ----------
+// The map layers per place and zoom (raw, 1.1 MB each: they load in a fraction of a second, where building them takes
+// ~40 HTTPS tile downloads), and the last loop, so reopening the radar shows the past hour at once while a fresh one
+// downloads. Both are written right after their downloads finish, never during one.
+// ponytail: old places' layers are never deleted (2.2 MB per place and zoom); prune if the card ever fills.
+static constexpr uint32_t MAP_MAX_AGE = 30 * 86400, LOOP_MAX_AGE = 60 * 60;
+template <size_t N> static void cachePath(char (&out)[N], const View& v, const char* what) {
+  snprintf(out, N, "/sdcard/radar/%.4f_%.4f_%d_%s", v.lat, v.lon, v.z, what);
+}
+struct LoopHeader { uint32_t magic, n, len[FRAMES]; int64_t t[FRAMES]; };
+static constexpr uint32_t LOOP_MAGIC = 0x31504f4c;  // "LOP1"
+
+template <class Frame> static void saveLoop(const View& v, const Frame* frames, int n) {
+  LoopHeader h = {LOOP_MAGIC, uint32_t(n), {}, {}};
+  size_t total = sizeof h;
+  for (int k = 0; k < n; k++) { h.len[k] = frames[k].len; h.t[k] = frames[k].t; total += frames[k].len; }
+  uint8_t* buf = (uint8_t*)ps_malloc(total);
+  if (!buf) return;
+  memcpy(buf, &h, sizeof h);
+  for (size_t k = 0, at = sizeof h; k < size_t(n); at += frames[k].len, k++) memcpy(buf + at, frames[k].png, frames[k].len);
+  char path[96];
+  cachePath(path, v, "loop");
+  sdSaveFile(path, buf, total);
+  free(buf);
+}
+
+// Fills frames from the card if the newest cached frame is under an hour old; returns how many.
+template <class Frame> static int loadLoop(const View& v, Frame* frames) {
+  char path[96];
+  cachePath(path, v, "loop");
+  size_t len;
+  uint8_t* buf = sdLoadFile(path, len);
+  if (!buf) return 0;
+  LoopHeader h;
+  int n = 0;
+  if (len >= sizeof h) memcpy(&h, buf, sizeof h);
+  const time_t now = time(nullptr);
+  if (len >= sizeof h && h.magic == LOOP_MAGIC && h.n > 0 && h.n <= FRAMES && now > 1700000000 &&
+      now - h.t[h.n - 1] < LOOP_MAX_AGE) {
+    size_t at = sizeof h;
+    for (; n < int(h.n) && at + h.len[n] <= len; at += h.len[n], n++) {
+      Frame& f = frames[n];
+      if (h.len[n] > f.cap) {
+        free(f.png);
+        f.cap = h.len[n] + 16 * 1024;
+        if (!(f.png = (uint8_t*)ps_malloc(f.cap))) { f.cap = 0; break; }
+      }
+      memcpy(f.png, buf + at, h.len[n]);
+      f.len = h.len[n];
+      f.t = h.t[n];
+    }
+  }
+  free(buf);
+  return n;
 }
 
 static void task(void*) {
@@ -324,16 +381,35 @@ static void task(void*) {
     // A new place or zoom: a fresh loop, on the base map for it (kept per zoom, so switching back is instant).
     if (!(loaded == v)) {
       loaded = v;
-      nFrames = shown = 0;
+      nFrames = loadLoop(v, frames);  // the last loop from the card, shown until a fresh one comes
+      shown = nFrames - 2;
+      nextFrameMs = 0;
+      if (nFrames) logOut.printf("radar: %d frames from the card\n", nFrames);
       fetchedMs = 0;
       retryAt = baseRetryAt = millis();
     }
     if (!(baseOf[zi] == v) && int32_t(millis() - baseRetryAt) >= 0) {
-      Serial.printf("radar: base map for %.4f, %.4f at zoom %d\n", v.lat, v.lon, v.z);
-      if (uiRadarLayer(base[zi], v.lat, v.lon, v.z, baseTile, 0x242424u) &&  // the map's land colour under gaps
-          uiRadarLayer(labels[zi], v.lat, v.lon, v.z, labelTile, RADAR_CLEAR))
+      char basePath[96], labelPath[96];
+      cachePath(basePath, v, "base");
+      cachePath(labelPath, v, "labels");
+      const uint32_t t0 = millis();
+      if (sdLoadSprite(basePath, base[zi], RADAR_W, RADAR_H, MAP_MAX_AGE) &&
+          sdLoadSprite(labelPath, labels[zi], RADAR_W, RADAR_H, MAP_MAX_AGE)) {
         baseOf[zi] = v;
-      else { baseRetryAt = millis() + 30000; Serial.println("radar: some base map tiles failed; retrying in 30 s"); }
+        logOut.printf("radar: base map for %.4f, %.4f at zoom %d from the card in %u ms\n", v.lat, v.lon, v.z,
+                      unsigned(millis() - t0));
+      } else {
+        logOut.printf("radar: base map for %.4f, %.4f at zoom %d\n", v.lat, v.lon, v.z);
+        if (uiRadarLayer(base[zi], v.lat, v.lon, v.z, baseTile, 0x242424u) &&  // the map's land colour under gaps
+            uiRadarLayer(labels[zi], v.lat, v.lon, v.z, labelTile, RADAR_CLEAR)) {
+          baseOf[zi] = v;
+          if (sdSaveSprite(basePath, base[zi]) && sdSaveSprite(labelPath, labels[zi]))
+            logOut.printf("radar: base map built and saved to the card in %u ms\n", unsigned(millis() - t0));
+        } else {
+          baseRetryAt = millis() + 30000;
+          logOut.println("radar: some base map tiles failed; retrying in 30 s");
+        }
+      }
     }
 
     // Every 5 min: the past hour, oldest first. Needs the clock for the times; without it, just the latest.
@@ -363,8 +439,9 @@ static void task(void*) {
         if (!clockOk) fetchedMs -= REFRESH_MS - 30000;  // just the latest frame: get the hour once the clock is set
         nextFrameMs = 0;
         timeIt = true;
-        Serial.printf("radar: %d frames (RAM free %u KB, lowest %u KB)\n", got, ESP.getFreeHeap() / 1024,
+        logOut.printf("radar: %d frames (RAM free %u KB, lowest %u KB)\n", got, ESP.getFreeHeap() / 1024,
                       ESP.getMinFreeHeap() / 1024);
+        if (clockOk) saveLoop(v, frames, got);
       } else {
         retryAt = millis() + 30000;  // nothing came: try again in 30 s
       }
@@ -384,7 +461,7 @@ static void task(void*) {
         picFrames = nFrames;
       }
       xSemaphoreGive(lock);
-      if (timeIt) { timeIt = false; Serial.printf("radar: a frame composes in %u ms\n", unsigned(millis() - t0)); }
+      if (timeIt) { timeIt = false; logOut.printf("radar: a frame composes in %u ms\n", unsigned(millis() - t0)); }
       nextFrameMs = millis() + (shown == nFrames - 1 ? HOLD_MS : FRAME_MS);
     }
     vTaskDelay(pdMS_TO_TICKS(50));

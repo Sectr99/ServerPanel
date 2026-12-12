@@ -1,6 +1,6 @@
 # ServerPanel
 
-A 7" touchscreen for my desk that shows what my homelab is doing: my PC, my Unraid NAS, its Docker containers, and my Bambu 3D printer with its live camera. It also works as a weather radar, a Spotify remote, a Stream Deck and a USB macro pad. The firmware is C++ and runs on a Waveshare ESP32-P4 board. The case is designed in Fusion and 3D printed.
+A 7" touchscreen for my desk that shows what my homelab is doing: my PC, my Unraid NAS, its Docker containers, and my Bambu 3D printer with its live camera. It also works as a weather radar, a Spotify remote, a Jellyfin now-playing screen and a network monitor for Pi-hole and the router. The firmware is C++ and runs on a Waveshare ESP32-P4 board. The case is designed in Fusion and 3D printed.
 
 ![The panel on its stand](docs/images/hero.jpg)
 
@@ -14,8 +14,8 @@ A 7" touchscreen for my desk that shows what my homelab is doing: my PC, my Unra
 - **3D printer:** a Bambu P1S's progress, temperatures and fans over its local MQTT, with the chamber camera streaming at about 1 frame a second. It needs no cloud account.
 - **Weather radar:** the past hour of NOAA radar looped over a dark map, with current conditions, the forecast and NWS alerts. Pick the place by typing a US ZIP code on the panel.
 - **Spotify:** what's playing on any of your devices, with album art, playback controls, seeking, volume, your library, and switching between devices.
-- **Stream Deck:** a 5x3 button surface for [Bitfocus Companion](https://bitfocus.io/companion).
-- **Macro pad:** a 4x3 grid of keys sent to the PC as a USB keyboard (media keys, shortcuts, F13-F24).
+- **Jellyfin:** who's watching what, on which device, direct play or transcoding, with progress; the newest additions as posters; the library's size.
+- **Network:** Pi-hole's queries, block rate, 24-hour graph, top blocked domains and clients, and a pause button; plus a Netgear router's connected devices and today's traffic over its local SOAP interface.
 - **Launcher:** a clock plus a tile for each app. Swipe up from any screen to get back to it.
 - **Settings on the panel:** what it boots into, brightness, screen sleep, night mode on a schedule, 12/24 h clock, and the status of every data source. Updates install over Wi-Fi.
 
@@ -25,7 +25,7 @@ A 7" touchscreen for my desk that shows what my homelab is doing: my PC, my Unra
 
 - Waveshare ESP32-P4-WIFI6-Touch-LCD-7B: ESP32-P4 (dual-core RISC-V, 400 MHz), 32 MB PSRAM, 32 MB flash, 7" 1024x600 MIPI-DSI display, GT911 capacitive touch, and an ESP32-C6 for Wi-Fi 6.
 - A 3D printed case and stand (PLA), M3 heat-set inserts and screws.
-- A USB-C cable for power, and a USB-A to USB-A cable to the PC for the macro pad.
+- A USB-C cable for power.
 
 ## The build
 
@@ -44,12 +44,12 @@ C++ on the Arduino framework (on ESP-IDF), built with PlatformIO. Drawing uses [
 
 | File | Job |
 |---|---|
-| `src/main.cpp` | Hardware and network: display and touch drivers, a background task that polls the PC and NAS, settings saved in flash, night mode, Wi-Fi updates, USB keyboard |
+| `src/main.cpp` | Hardware and network: display and touch drivers, a background task that polls the PC and NAS, settings saved in flash, night mode, Wi-Fi updates |
 | `src/ui.cpp` | Every screen and all navigation. It has no hardware code, so it also builds on a PC |
 | `src/printer.cpp` | The printer's MQTT client and camera stream |
 | `src/radar.cpp` | Map tiles, radar frames and weather downloads |
 | `src/spotify.cpp` | The Spotify Web API client |
-| `src/companion.cpp` | The Bitfocus Companion client |
+| `src/services.cpp` | Jellyfin, Pi-hole and router clients for the Jellyfin and Network apps |
 | `tools/preview.cpp` | Renders every screen to PNG on a PC with SDL2, the quick way to check a UI change without flashing |
 
 Each network client runs in its own FreeRTOS task, and the display redraws once a second from a copy of the shared data. The screen is double-buffered, so frames swap without tearing.
@@ -59,7 +59,8 @@ Data sources:
 - NAS: [Glances](https://github.com/nicolargo/glances) for CPU, GPU, network and containers; the Unraid API for the array and disks
 - Printer: Bambu's LAN MQTT (TLS) and camera stream
 - Weather: NOAA MRMS radar, api.weather.gov, Esri map tiles
-- Spotify Web API and the Companion Satellite API
+- Spotify Web API
+- Jellyfin's API, Pi-hole 6's API, and a Netgear router's SOAP interface
 
 ## Problems solved along the way
 
