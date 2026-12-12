@@ -1,0 +1,4 @@
+# Only hub.py and the example config go in the image: never a filled-in hub.toml or the history.
+*
+!hub.py
+!hub.example.toml

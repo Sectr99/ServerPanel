@@ -23,3 +23,7 @@ __pycache__/
 /sd/
 # Third-party case model (CC BY-NC-ND): download it, see README
 /cad/CaseStand/p4_case.stl
+
+# The hub's settings (credentials) and history, if run from the repo: the template is hub/hub.example.toml
+/hub/hub.toml
+/hub/hub.db*

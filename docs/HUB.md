@@ -1,0 +1,189 @@
+# Hub: design, step 1 (Network)
+
+A small Docker container on the Unraid host that polls the homelab's sources once, keeps their history, and serves
+the panels everything they draw over plain HTTP with one token. Step 1 moves the Network app (router + Pi-holes) onto
+it; later steps move the PC/NAS stats, the radar, Spotify, Jellyfin and the printer's status the same way.
+
+## Why
+
+Today every panel polls every source itself and carries every credential:
+
+- **Credentials:** `config.h` holds the router admin password, both Pi-hole app passwords and the other apps' keys.
+  Changing one means reflashing every panel. With the hub, the app credentials live in the container's config and a
+  panel holds only `HUB_URL` and `HUB_TOKEN`.
+- **Polling three times over:** three panels each log in to the router as admin, and each polls both Pi-holes. The hub
+  holds one router session and one Pi-hole session per instance.
+- **History only while watched:** the Speed chart starts empty and records only while the Network app shows. The hub
+  records around the clock, so the chart opens full, and 1 h / 24 h / 7 d views become possible.
+- **TLS on the panel:** the router's HTTPS costs internal RAM and a task-watchdog-sensitive handshake. The hub speaks
+  HTTPS to the router; panels speak plain HTTP to the hub.
+
+Accepted trade-off: when the hub (the Unraid host) is down, the Network app shows "Hub offline". No direct fallback:
+keeping both paths would undo the simplification. The container can move to a more reliable host later.
+
+## Scope of step 1
+
+In the hub: everything `services.cpp` does today for the Network app.
+
+| Source | Calls | Hub polls |
+|---|---|---|
+| Router (Netgear SOAP, HTTPS 443) | `SOAPLogin`, `GetTrafficMeterStatistics` | every 5 s, always |
+| | `GetSystemInfo` (CPU, memory) | every 30 s |
+| | `GetAttachDevice2` (devices) | every 60 s |
+| Pi-hole 6, one or more (HTTP, `X-FTL-SID`) | `/api/stats/summary`, `/api/dns/blocking` | every 10 s |
+| | `/api/stats/top_domains?blocked=true`, `/api/stats/top_clients` | every 60 s |
+| | `/api/history` | every 10 min |
+| | `POST /api/dns/blocking` (pause / resume) | on request from a panel |
+
+The hub does the work the panel does now: adds the Pi-holes together, computes speeds from the traffic meter's change
+(over at least 15 s, then the same moving average the panel uses), and merges the router's device list with Pi-hole's
+client names and query counts.
+
+Not in step 1: Jellyfin (it shares `services.cpp` but stays direct until step 4), and every other app.
+
+## The container
+
+- **Python 3.12, standard library only:** `http.server` (`ThreadingHTTPServer`), `urllib`, `sqlite3`, `tomllib`,
+  `threading`. No pip dependencies, so the image is `python:3.12-slim` plus one file, `hub/hub.py`.
+- **Threads:** one poller per source (router, each Pi-hole) on its own timer, writing to an in-memory state guarded by
+  a lock and appending samples to SQLite; the HTTP server reads the state. A source that fails keeps its last values,
+  marked stale, with the error text for the panel's status line.
+- **Config:** `/config/hub.toml` (Unraid: `/mnt/user/appdata/serverpanel-hub/hub.toml`), created from
+  `hub/hub.example.toml` on first start:
+
+  ```toml
+  panel_token = ""            # long random string; the panels' HUB_TOKEN
+  port = 8787
+
+  [router]
+  host = "192.168.1.1"
+  password = ""               # admin
+
+  [[pihole]]
+  url = "http://192.168.1.2"
+  password = ""               # app password
+
+  [[pihole]]
+  url = "http://192.168.1.3"
+  password = ""
+  ```
+
+- **Data:** `hub.db` (SQLite) next to `hub.toml`, so the container has one volume, `/config`. Size stays small (see
+  History).
+- **Image:** built by a GitHub Actions workflow (`.github/workflows/hub.yml`) when a `hub-v*` tag is pushed (e.g.
+  `hub-v0.1.0`), after `--selftest` passes, and published to GHCR as `ghcr.io/sectr99/serverpanel-hub:<version>` and
+  `:latest`; ordinary pushes build nothing. The Unraid template is `hub/serverpanel-hub.xml`. `.dockerignore` lets only
+  `hub.py` and `hub.example.toml` into the image. For development, `python hub/hub.py --config <path>` runs it
+  straight on the PC.
+
+## History
+
+| Table | What | Kept |
+|---|---|---|
+| `speed` | `ts, down, up`: every 5 s reading (bit/s) | 48 h |
+| `speed_min` | 1-minute averages and peaks | 90 days |
+| `pihole_10m` | 10-minute totals (queries, blocked), all Pi-holes added | 90 days |
+
+About 35,000 rows a day at 5 s: a few MB. Pruning runs hourly. Pi-hole keeps only 24 h itself; the hub's own table is
+what makes a 7-day query graph possible later.
+
+## API
+
+Plain HTTP on port 8787. Every request but `/api/v1/health` needs `Authorization: Bearer <panel_token>`, else 401. The
+hub never returns a credential. JSON with integer arrays, oldest first; rates in bit/s in single values, and in units of
+100 kb/s in chart arrays (as the panel stores them now, so a 7-day array stays small). `-1` in a chart array is a slot
+with no reading (the hub wasn't running).
+
+### `GET /api/v1/network`
+
+The Overview tab, the Home tile and the status lines. Panels poll it every 5 s while the Network app shows, every 30 s
+otherwise.
+
+```json
+{
+  "pihole": {
+    "n": 2, "up": 2, "error": "",
+    "queries": 48210, "blocked": 6120, "pct": 12.7, "clients": 23,
+    "blocking": true, "paused_s": 0,
+    "history": {"slot_min": 10, "end": 1797112800, "total": [/* 144 */], "blocked": [/* 144 */]},
+    "top_blocked": [{"name": "ads.example.com", "count": 812}],
+    "top_clients": [{"name": "desktop", "count": 9120}]
+  },
+  "router": {
+    "up": true, "error": "",
+    "today_down_mb": 2402.0, "today_up_mb": 48.18,
+    "down_bps": 18400000, "up_bps": 1200000,
+    "cpu": 7, "mem": 53
+  }
+}
+```
+
+### `GET /api/v1/network/speed?window=5m|1h|24h|7d`
+
+The Speed chart. `5m` is 61 points 5 s apart (the panel's scrolling chart); `1h` 60 x 1 min, `24h` 144 x 10 min,
+`7d` 168 x 1 h, averaged, with the window's peak for the "Peak" tile. A slot holds the readings in (t - step, t], so the
+longer windows' newest slot is the last complete one. `end` is the unix time of the last point, lined up
+to the step, so panels draw the same chart. Polled every 5 s while the Speed tab shows (`5m`), every 60 s for the
+longer windows.
+
+```json
+{"step_s": 5, "end": 1797113425, "down": [/* 61 */], "up": [/* 61 */], "peak_down": 1480, "peak_up": 42}
+```
+
+### `GET /api/v1/network/devices`
+
+The Devices tab, polled every 30 s while it shows. Most DNS queries first, as now.
+
+```json
+{"wifi": 18, "wired": 6, "devices": [{"name": "desktop", "ip": "192.168.1.20", "link": "wired", "signal": -1, "queries": 9120}]}
+```
+
+### `POST /api/v1/network/pihole/blocking`
+
+The pause button. Body `{"seconds": 300}`; `0` resumes. The hub applies it to every Pi-hole and answers with the new
+`blocking` / `paused_s`.
+
+### `GET /api/v1/health`
+
+No token. Version, uptime, and per source: up, last success, last error. For the About page and for checking the
+container from a browser.
+
+## Panel changes
+
+- **config.h:** `HUB_URL` (`http://192.168.1.10:8787`) and `HUB_TOKEN` replace `PIHOLE_URL`, `PIHOLE_PASSWORD`,
+  `PIHOLE2_*`, `ROUTER_HOST`, `ROUTER_PASSWORD` (in `config.example.h` too).
+- **services.cpp:** the Pi-hole and router code (sessions, SOAP, merging, rate maths, the TLS connection) is replaced
+  by three plain-HTTP GETs and the pause POST into the same `NetStats`, so `ui.cpp` barely changes. `servicesWant`
+  keeps saying what shows, which sets the poll rates above. Jellyfin stays in this task for now.
+- **Speed tab:** opens full at once. A window switch (5 min / 1 h / 24 h / 7 d) in the chart card; the smooth scrolling
+  stays on the 5-minute view (`livePhase` from the response's `end`). The 61-point arrays grow to fit the largest
+  window (168 points), still `uint16_t`.
+- **Status lines:** "Hub offline" when the hub doesn't answer; the source's own error (from `error`) when it answers
+  but a source is down.
+- **About page:** the hub's address and whether it answers.
+- **Preview:** unchanged; it fills `NetStats` directly.
+
+## Security
+
+- The token goes over plain HTTP on the LAN, like the Jellyfin and Pi-hole keys do today. It grants reading the
+  dashboard data and the panel's own controls (Pi-hole pause), not the router or Pi-hole credentials.
+- `hub.toml` holds the secrets; it lives in appdata, outside the repo and the image. The repo has only
+  `hub.example.toml` with blank values.
+- The hub listens on the LAN only (Unraid bridge network, one port mapped).
+
+## Plan
+
+1. `hub/hub.py` with the router and Pi-hole pollers, the state, SQLite history and the API; run it on the PC against
+   the real router and Pi-holes, and check the responses against what the panels show now. One runnable check
+   (`python hub/hub.py --selftest`) for the rate maths and the history rollups.
+2. Dockerfile, Unraid template, GHCR workflow; install it on Unraid.
+3. Panel: `services.cpp` switched to the hub, Speed tab windows; flash panel B, compare with A and D, then all panels.
+4. Docs: SETUP.md (installing the hub), DESIGN.md, CLAUDE.md, STATUS.md.
+
+## Open questions
+
+- **Image:** GHCR built by GitHub Actions (anyone using the repo can install from the template), or built on the
+  Unraid host from the repo (nothing published)?
+- **Port:** 8787 unless something on the host already uses it.
+- **Repo users without a Docker host:** step 1 drops the panel's direct Pi-hole/router code. Fine for this project, but
+  the README would then list the hub as required for the Network app.

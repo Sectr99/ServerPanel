@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""ServerPanel hub: polls the router and the Pi-holes once for every panel, keeps their history, serves it over HTTP.
+
+Standard library only. Design: docs/HUB.md. Run:  python hub.py --config /config/hub.toml
+Self-check:  python hub.py --selftest
+"""
+import argparse, hmac, http.cookiejar, json, math, re, shutil, sqlite3, ssl, sys, threading, time, tomllib
+import urllib.error, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+VERSION = "0.1.0"
+STARTED = time.time()
+STEP = 5          # s between router traffic readings (lined up with the clock)
+RATE_WINDOW = 15  # s: speeds are taken over at least this (the meter moves in whole MB above 10 GB)
+SMOOTH = 0.35     # moving average on the speeds: a flowing chart rather than exact accounting
+UNIT = 1e5        # chart arrays are in 100 kb/s
+
+
+def log(*a):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
+
+
+class Source:
+    """What every poller shares: up/down, last success, last error (shown on the panels' status lines)."""
+    def __init__(self, name):
+        self.name, self.ok_at, self.error = name, 0.0, "Starting"
+
+    def good(self):
+        self.ok_at, self.error = time.time(), ""
+
+    def bad(self, msg):
+        if msg != self.error:
+            log(f"{self.name}: {msg}")
+        self.error = msg
+
+    def up(self, max_age):
+        return not self.error and time.time() - self.ok_at < max_age
+
+    def health(self):
+        return {"name": self.name, "up": not self.error, "last_ok": int(self.ok_at), "error": self.error}
+
+
+# ---------- history (SQLite) ----------
+class Store:
+    def __init__(self, path):
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.lock = threading.Lock()
+        with self.lock, self.db:
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("CREATE TABLE IF NOT EXISTS speed (ts INTEGER PRIMARY KEY, down REAL, up REAL)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS speed_min (ts INTEGER PRIMARY KEY, down REAL, up REAL, "
+                            "down_max REAL, up_max REAL)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS pihole_10m (ts INTEGER, inst TEXT, total INTEGER, "
+                            "blocked INTEGER, PRIMARY KEY (ts, inst))")
+
+    def q(self, sql, args=()):
+        with self.lock, self.db:
+            return self.db.execute(sql, args).fetchall()
+
+    def speed(self, ts, down, up):
+        self.q("INSERT OR REPLACE INTO speed VALUES (?, ?, ?)", (ts, down, up))
+        if ts % 60 == 0:  # a minute is complete: its average and peak, for the 7-day view
+            self.q("INSERT OR REPLACE INTO speed_min SELECT ? - 60, AVG(down), AVG(up), MAX(down), MAX(up) FROM speed "
+                   "WHERE ts > ? - 60 AND ts <= ? HAVING COUNT(*) > 0", (ts, ts - 60, ts))
+
+    def prune(self, now):
+        self.q("DELETE FROM speed WHERE ts < ?", (now - 48 * 3600,))
+        self.q("DELETE FROM speed_min WHERE ts < ?", (now - 90 * 86400,))
+        self.q("DELETE FROM pihole_10m WHERE ts < ?", (now - 90 * 86400,))
+
+    def speed_window(self, window, now):
+        """Slots oldest first, in 100 kb/s; -1 = no reading (the hub was down). end = the last slot's time."""
+        step, n, table = {"5m": (5, 61, "speed"), "1h": (60, 60, "speed"), "24h": (600, 144, "speed"),
+                          "7d": (3600, 168, "speed_min")}[window]
+        end = int(now) // step * step
+        start = end - (n - 1) * step
+        if table == "speed":
+            rows = self.q("SELECT (ts - ?) / ? AS s, AVG(down), AVG(up), MAX(down), MAX(up) FROM speed "
+                          "WHERE ts > ? AND ts <= ? GROUP BY s", (start - step + 1, step, start - step, end))
+            # a slot holds the readings in (t - step, t]
+        else:
+            rows = self.q("SELECT (ts - ?) / ? AS s, AVG(down), AVG(up), MAX(down_max), MAX(up_max) FROM speed_min "
+                          "WHERE ts >= ? AND ts < ? GROUP BY s", (start - step, step, start - step, end))
+        down, up = [-1] * n, [-1] * n
+        pd = pu = 0.0
+        for s, d, u, dm, um in rows:
+            if 0 <= s < n:
+                down[s], up[s] = round(d / UNIT), round(u / UNIT)
+                pd, pu = max(pd, dm), max(pu, um)
+        return {"step_s": step, "end": end, "down": down, "up": up, "peak_down": round(pd / UNIT), "peak_up": round(pu / UNIT)}
+
+
+# ---------- the router: Netgear SOAP over HTTPS ----------
+class RateMeter:
+    """Speeds from the traffic meter's MB-today counters: over at least RATE_WINDOW s, then a moving average."""
+    def __init__(self):
+        self.rd, self.down, self.up = [], math.nan, math.nan
+
+    def add(self, t, down_mb, up_mb):
+        if self.rd and (down_mb < self.rd[-1][1] or up_mb < self.rd[-1][2] or t - self.rd[-1][0] > 90):
+            self.rd, self.down, self.up = [], math.nan, math.nan  # a new day (the meter restarts) or a long gap
+        self.rd = (self.rd + [(t, down_mb, up_mb)])[-8:]
+        old = next((r for r in reversed(self.rd[:-1]) if t - r[0] >= RATE_WINDOW), self.rd[0])
+        if old is self.rd[-1]:
+            return False
+        s = t - old[0]
+        d, u = (down_mb - old[1]) * 8388608 / s, (up_mb - old[2]) * 8388608 / s  # MB here is 2^20 bytes
+        fresh = math.isnan(self.down)
+        self.down = d if fresh else self.down + SMOOTH * (d - self.down)
+        self.up = u if fresh else self.up + SMOOTH * (u - self.up)
+        return True
+
+
+def tag(x, name):
+    m = re.search(f"<{name}>([^<]*)</", x)
+    return m.group(1) if m else ""
+
+
+class Router(Source):
+    def __init__(self, cfg, store):
+        super().__init__("router")
+        self.url = f"https://{cfg['host']}:443/soap/server_sa/"
+        self.password, self.store = cfg["password"], store
+        # ponytail: no certificate check; the router's is self-signed. Pin it if that matters.
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        self.http = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),
+                                                urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self.meter = RateMeter()
+        self.today_down = self.today_up = math.nan
+        self.cpu = self.mem = -1
+        self.devices = []  # {"name", "ip", "link", "signal"}
+
+    def soap(self, service, method, params=""):
+        """The SOAP ResponseCode (0 = fine, 401 = not logged in) and the reply. Logs in again on a 401."""
+        for attempt in range(2):
+            body = ('<?xml version="1.0" encoding="utf-8" ?><SOAP-ENV:Envelope '
+                    'xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/"><SOAP-ENV:Header>'
+                    '<SessionID>A7D88AE69687E58D9A00</SessionID></SOAP-ENV:Header><SOAP-ENV:Body>'
+                    f'<M1:{method} xmlns:M1="urn:NETGEAR-ROUTER:service:{service}:1">{params}</M1:{method}>'
+                    '</SOAP-ENV:Body></SOAP-ENV:Envelope>')
+            req = urllib.request.Request(self.url, body.encode(), {
+                "SOAPAction": f"urn:NETGEAR-ROUTER:service:{service}:1#{method}",
+                "Content-Type": "text/xml;charset=utf-8", "User-Agent": "SOAP Toolkit 3.0"})
+            reply = self.http.open(req, timeout=10).read().decode("utf-8", "replace")
+            code = int(tag(reply, "ResponseCode") or -1)
+            if code != 401 or method == "SOAPLogin" or attempt:
+                return code, reply
+            pw = self.password.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            login, _ = self.soap("DeviceConfig", "SOAPLogin", f"<Username>admin</Username><Password>{pw}</Password>")
+            if login != 0:
+                raise RuntimeError(f"Router login refused ({login})")
+
+    def traffic(self, slot):
+        code, r = self.soap("DeviceConfig", "GetTrafficMeterStatistics")
+        if code != 0:
+            raise RuntimeError(f"Router traffic meter: {code}")
+        self.today_down, self.today_up = float(tag(r, "NewTodayDownload") or "nan"), float(tag(r, "NewTodayUpload") or "nan")
+        if self.meter.add(time.monotonic(), self.today_down, self.today_up):
+            self.store.speed(slot, self.meter.down, self.meter.up)
+
+    def system(self):
+        code, r = self.soap("DeviceInfo", "GetSystemInfo")
+        if code == 0:
+            self.cpu = int(tag(r, "NewCPUUtilization") or -1)
+            self.mem = int(tag(r, "NewMemoryUtilization") or -1)
+
+    def attached(self):
+        code, r = self.soap("DeviceInfo", "GetAttachDevice2")
+        if code != 0:
+            return
+        devs = []
+        for d in re.findall(r"<Device>(.*?)</Device>", r, re.S):
+            link = tag(d, "ConnectionType")
+            wired = link.lower() == "wired"
+            devs.append({"name": tag(d, "Name"), "ip": tag(d, "IP"), "link": link,
+                         "signal": -1 if wired else int(tag(d, "SignalStrength") or 0)})
+        self.devices = devs
+
+    def run(self):
+        while True:
+            slot = math.ceil(time.time() / STEP) * STEP  # lined up with the clock, so every reading has its slot
+            time.sleep(max(0, slot - time.time()))
+            try:
+                self.traffic(slot)
+                if slot % 30 == 0 or self.cpu < 0:
+                    self.system()
+                if slot % 60 == 0 or not self.devices:
+                    self.attached()
+                self.good()
+            except (OSError, urllib.error.URLError) as e:
+                self.bad("No answer from the router")
+                log(f"router: {e}")
+            except Exception as e:
+                self.bad(str(e)[:47])
+            if slot % 3600 == 0:
+                self.store.prune(slot)
+
+
+# ---------- Pi-hole 6: plain HTTP, app password -> session id ----------
+class PiHole(Source):
+    def __init__(self, cfg, store):
+        super().__init__(f"pihole {cfg['url']}")
+        self.url, self.password, self.store = cfg["url"].rstrip("/"), cfg.get("password", ""), store
+        self.sid, self.lock = "", threading.Lock()
+        self.queries = self.blocked = self.clients = 0
+        self.blocking, self.paused_s = True, 0
+        self.top = []      # [(domain, count)]
+        self.cl = []       # [(ip, name, count)]
+
+    def call(self, method, path, body=None):
+        with self.lock:
+            for attempt in range(2):
+                req = urllib.request.Request(self.url + path, None if body is None else json.dumps(body).encode(),
+                                             {"X-FTL-SID": self.sid, "Content-Type": "application/json"}, method=method)
+                try:
+                    return json.load(urllib.request.urlopen(req, timeout=5))
+                except urllib.error.HTTPError as e:
+                    if e.code != 401 or attempt or not self.password:
+                        raise RuntimeError(f"Pi-hole {path.split('?')[0]}: HTTP {e.code}")
+                # no session yet, or it expired: log in and ask again
+                req = urllib.request.Request(self.url + "/api/auth", json.dumps({"password": self.password}).encode(),
+                                             {"Content-Type": "application/json"}, method="POST")
+                try:
+                    self.sid = json.load(urllib.request.urlopen(req, timeout=5))["session"]["sid"] or ""
+                except (urllib.error.HTTPError, KeyError, TypeError):
+                    self.sid = ""
+                if not self.sid:
+                    raise RuntimeError("Pi-hole login refused")
+
+    def summary(self):
+        s = self.call("GET", "/api/stats/summary")
+        self.queries, self.blocked = s["queries"]["total"], s["queries"]["blocked"]
+        self.clients = s["clients"]["active"]
+        b = self.call("GET", "/api/dns/blocking")
+        self.blocking = b.get("blocking") != "disabled"
+        self.paused_s = 0 if self.blocking else int(b.get("timer") or 0)
+
+    def tops(self):
+        d = self.call("GET", "/api/stats/top_domains?blocked=true&count=10")
+        self.top = [(x["domain"], x["count"]) for x in d.get("domains", [])]
+        c = self.call("GET", "/api/stats/top_clients?count=40")
+        self.cl = [(x["ip"], x.get("name") or x["ip"], x["count"]) for x in c.get("clients", [])]
+
+    def history(self):
+        h = self.call("GET", "/api/history").get("history", [])
+        rows = [(int(x["timestamp"]), self.url, x["total"], x["blocked"]) for x in h]
+        with self.store.lock, self.store.db:
+            self.store.db.executemany("INSERT OR REPLACE INTO pihole_10m VALUES (?, ?, ?, ?)", rows)
+
+    def set_blocking(self, seconds):
+        body = {"blocking": seconds == 0}
+        if seconds:
+            body["timer"] = seconds
+        self.call("POST", "/api/dns/blocking", body)
+        log(f"{self.name}: {'pause ' + str(seconds) + ' s' if seconds else 'resume'}")
+        self.summary()
+
+    def run(self):
+        n = 0
+        while True:
+            try:
+                self.summary()
+                if n % 6 == 0:
+                    self.tops()
+                if n % 60 == 0:
+                    self.history()
+                self.good()
+                n += 1
+            except (OSError, urllib.error.URLError, ValueError):
+                self.bad("No answer from Pi-hole")
+                n = 0
+            except Exception as e:
+                self.bad(str(e)[:47])
+                n = 0
+            time.sleep(10)
+
+
+# ---------- what the panels ask for ----------
+class Hub:
+    def __init__(self, cfg, store):
+        self.store = store
+        self.router = Router(cfg["router"], store) if cfg.get("router", {}).get("host") else None
+        self.pis = [PiHole(p, store) for p in cfg.get("pihole", []) if p.get("url")]
+
+    def start(self):
+        for s in [self.router, *self.pis]:
+            if s:
+                threading.Thread(target=s.run, daemon=True, name=s.name).start()
+
+    def clients(self):
+        """Pi-hole clients from every instance, merged by IP, most queries first."""
+        m = {}
+        for p in self.pis:
+            if p.up(60):
+                for ip, name, count in p.cl:
+                    c = m.setdefault(ip, [name, 0])
+                    c[1] += count
+                    if c[0] == ip:
+                        c[0] = name
+        return sorted(((ip, n, c) for ip, (n, c) in m.items()), key=lambda x: -x[2])
+
+    def network(self):
+        up = [p for p in self.pis if p.up(60)]
+        pi = {"n": len(self.pis), "up": len(up),
+              "error": "" if up else ("No answer from either Pi-hole" if len(self.pis) > 1 else
+                                      self.pis[0].error if self.pis else "No Pi-hole set up")}
+        if up:
+            q, b = sum(p.queries for p in up), sum(p.blocked for p in up)
+            blocking = all(p.blocking for p in up)
+            hist = self.store.q("SELECT ts, SUM(total), SUM(blocked) FROM pihole_10m GROUP BY ts ORDER BY ts DESC LIMIT 144")[::-1]
+            top = {}
+            for p in up:
+                for dom, c in p.top:
+                    top[dom] = top.get(dom, 0) + c
+            cl = self.clients()
+            pi |= {"queries": q, "blocked": b, "pct": round(100 * b / q, 1) if q else 0,
+                   "clients": max([p.clients for p in up] + [len(cl)]),
+                   "blocking": blocking, "paused_s": 0 if blocking else max(p.paused_s for p in up),
+                   "history": {"slot_min": 10, "end": hist[-1][0] if hist else 0,
+                               "total": [h[1] for h in hist], "blocked": [h[2] for h in hist]},
+                   "top_blocked": [{"name": d, "count": c} for d, c in sorted(top.items(), key=lambda x: -x[1])[:5]],
+                   "top_clients": [{"name": n, "count": c} for _, n, c in cl[:5]]}
+        r = self.router
+        ro = {"up": bool(r and r.up(30)), "error": r.error if r else "No router set up"}
+        if r and r.ok_at:
+            num = lambda v, f: None if math.isnan(v) else f(v)
+            ro |= {"today_down_mb": num(r.today_down, lambda v: round(v, 2)), "today_up_mb": num(r.today_up, lambda v: round(v, 2)),
+                   "down_bps": num(r.meter.down, round), "up_bps": num(r.meter.up, round), "cpu": r.cpu, "mem": r.mem}
+        return {"pihole": pi, "router": ro}
+
+    def devices(self):
+        q = {ip: (n, c) for ip, n, c in self.clients()}
+        devs = []
+        for d in (self.router.devices if self.router else []):
+            name, count = q.get(d["ip"], ("", 0))
+            nm = d["name"] if d["name"] and d["name"] != "--" else name  # the router didn't learn a name; Pi-hole may have
+            devs.append(d | {"name": nm or d["ip"], "queries": count})
+        devs.sort(key=lambda d: (-d["queries"], d["name"].lower()))
+        wired = sum(d["link"].lower() == "wired" for d in devs)
+        return {"wifi": len(devs) - wired, "wired": wired, "devices": devs}
+
+    def pause(self, seconds):
+        for p in self.pis:
+            try:
+                p.set_blocking(seconds)
+            except Exception as e:
+                log(f"{p.name}: pause failed: {e}")
+        return {k: v for k, v in self.network()["pihole"].items() if k in ("blocking", "paused_s")}
+
+    def health(self):
+        return {"version": VERSION, "uptime_s": int(time.time() - STARTED),
+                "sources": [s.health() for s in [self.router, *self.pis] if s]}
+
+
+def handler(hub, token):
+    class H(BaseHTTPRequestHandler):
+        server_version = f"serverpanel-hub/{VERSION}"
+
+        def reply(self, code, obj):
+            b = json.dumps(obj, separators=(",", ":")).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def authed(self):
+            got = self.headers.get("Authorization", "")
+            if hmac.compare_digest(got.encode(), f"Bearer {token}".encode()):
+                return True
+            self.reply(401, {"error": "token"})
+            return False
+
+        def do_GET(self):
+            path, _, query = self.path.partition("?")
+            if path == "/api/v1/health":
+                return self.reply(200, hub.health())
+            if not self.authed():
+                return
+            if path == "/api/v1/network":
+                return self.reply(200, hub.network())
+            if path == "/api/v1/network/devices":
+                return self.reply(200, hub.devices())
+            if path == "/api/v1/network/speed":
+                w = dict(p.partition("=")[::2] for p in query.split("&") if p).get("window", "5m")
+                if w not in ("5m", "1h", "24h", "7d"):
+                    return self.reply(400, {"error": "window: 5m, 1h, 24h or 7d"})
+                return self.reply(200, hub.store.speed_window(w, time.time()))
+            self.reply(404, {"error": "not found"})
+
+        def do_POST(self):
+            if not self.authed():
+                return
+            if self.path != "/api/v1/network/pihole/blocking":
+                return self.reply(404, {"error": "not found"})
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                s = json.loads(self.rfile.read(min(n, 1024)) or b"{}").get("seconds")
+                if not isinstance(s, int) or not 0 <= s <= 86400:
+                    raise ValueError
+            except (ValueError, AttributeError):
+                return self.reply(400, {"error": "body: {\"seconds\": 0..86400}"})
+            self.reply(200, hub.pause(s))
+
+        def log_message(self, fmt, *args):  # only errors, not every 5 s poll
+            if len(args) > 1 and str(args[1])[0] in "45":
+                log(f"http {self.address_string()}: {fmt % args}")
+
+    return H
+
+
+def selftest():
+    m = RateMeter()
+    assert not m.add(0, 100, 10)                        # one reading: no speed yet
+    assert m.add(5, 101, 10) and abs(m.down - 8388608 / 5) < 1   # until one is 15 s old: over the oldest
+    first = m.down
+    assert m.add(15, 104, 10.5)                         # 4 MB over the 15 s since the first reading
+    assert abs(m.down - (first + SMOOTH * (4 * 8388608 / 15 - first))) < 1  # smoothed, not jumped
+    assert not m.add(25, 1, 0)                          # the meter restarted: start over
+    s = Store(":memory:")
+    for t in range(1000, 1300 + 1, 5):
+        s.speed(t, 50e6, 2e6)
+    w = s.speed_window("5m", 1300)
+    assert w["end"] == 1300 and len(w["down"]) == 61 and w["down"] == [500] * 61 and w["peak_up"] == 20, w
+    w = s.speed_window("5m", 1700)
+    assert w["down"][0] == -1 and w["down"].count(-1) == 61     # nothing recorded in that window
+    w = s.speed_window("1h", 1320)
+    assert w["down"][-1] == 500 and w["down"][-6] == 500 and w["down"][-7] == -1, w["down"][-9:]
+    w = s.speed_window("7d", 3600)
+    assert w["down"][-1] == 500, w["down"][-3:]  # the minutes 960..1260 roll up into the hour before 3600
+    print("selftest ok")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--config", default="/config/hub.toml")
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args()
+    if a.selftest:
+        return selftest()
+    cfg_path = Path(a.config)
+    if not cfg_path.exists():
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(Path(__file__).with_name("hub.example.toml"), cfg_path)
+        sys.exit(f"Wrote {cfg_path}: fill in panel_token and the sources, then start the hub again.")
+    cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    token = cfg.get("panel_token", "")
+    if len(token) < 16:
+        sys.exit(f"{cfg_path}: panel_token must be at least 16 characters (it is the panels' HUB_TOKEN).")
+    hub = Hub(cfg, Store(str(cfg_path.with_name("hub.db"))))
+    hub.start()
+    port = int(cfg.get("port", 8787))
+    log(f"serverpanel-hub {VERSION} on port {port}: router {'on' if hub.router else 'off'}, {len(hub.pis)} Pi-hole(s)")
+    ThreadingHTTPServer(("", port), handler(hub, token)).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

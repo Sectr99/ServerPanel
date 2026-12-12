@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>serverpanel-hub</Name>
+  <Repository>ghcr.io/sectr99/serverpanel-hub:latest</Repository>
+  <Registry>https://github.com/Sectr99/ServerPanel/pkgs/container/serverpanel-hub</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/Sectr99/ServerPanel</Support>
+  <Project>https://github.com/Sectr99/ServerPanel/blob/main/docs/HUB.md</Project>
+  <Overview>Polls the router and Pi-holes once for every ServerPanel display, keeps their history and serves it to the panels over HTTP with one token. On first start it writes hub.toml to the config folder: fill in the token and the credentials there, then restart the container.</Overview>
+  <Category>Tools: Network:Other</Category>
+  <WebUI>http://[IP]:[PORT:8787]/api/v1/health</WebUI>
+  <Config Name="Port" Target="8787" Default="8787" Mode="tcp" Description="The panels' HUB_URL port" Type="Port" Display="always" Required="true">8787</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/serverpanel-hub" Mode="rw" Description="hub.toml (settings, credentials) and hub.db (history)" Type="Path" Display="always" Required="true">/mnt/user/appdata/serverpanel-hub</Config>
+</Container>
