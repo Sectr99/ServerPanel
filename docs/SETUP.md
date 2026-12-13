@@ -43,8 +43,8 @@ It only downloads while it's on screen.
 ## Spotify (optional)
 A launcher app (also available as a panel Function) that shows what's playing on your Spotify account, on any device, with album art. Its controls are play/pause, previous/next, shuffle, repeat, Liked Songs, tap-to-seek and volume. It uses the Spotify Web API, which needs your own (free) developer app, and that app's owner needs **Spotify Premium**.
 1. At [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard), create an app. Give it any name and description, set the Redirect URI to `http://127.0.0.1:8888/callback`, and tick **Web API**.
-2. Run `python tools/spotify_auth.py` and paste the app's Client ID and Client secret when it asks. Log in in the browser tab it opens. The script saves `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` and `SPOTIFY_REFRESH` into `src/config.h`.
-3. Build and flash. Every panel can share the same values.
+2. Run `python tools/spotify_auth.py` and paste the app's Client ID and Client secret when it asks. Log in in the browser tab it opens. The script prints a `[spotify]` block: put it in the hub's `hub.toml` and restart the hub, which makes the Spotify calls for every panel.
+3. Nothing to set on the panels beyond `HUB_URL` and `HUB_TOKEN`.
 
 It only polls Spotify while it's on screen. Some devices, most phones among them, don't let the Web API set their volume; the volume bar then shows "fixed". Track names use the panel's font, which only has plain ASCII characters, so accents and other scripts don't show.
 

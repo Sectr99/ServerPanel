@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 
-void spotifyBegin();                  // starts the Spotify task; does nothing with SPOTIFY_REFRESH empty
+void spotifyBegin();                  // starts the Spotify task; does nothing with HUB_URL empty
 void spotifyWant(bool on);            // from loop(): poll while the app is on screen (stops 30 s after it isn't)
 void spotifyBrowse(bool library, bool devices);  // from loop(): the library or devices sheet is showing
 void spotifyStop();                   // stop now, skipping the 30 s linger (another TLS stream needs the RAM)

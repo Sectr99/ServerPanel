@@ -5,13 +5,13 @@ serves it over HTTP.
 Standard library only. Design: docs/HUB.md. Run:  python hub.py --config /config/hub.toml
 Self-check:  python hub.py --selftest
 """
-import argparse, email.utils, hashlib, hmac, http.client, json, math, os, re, shutil, socket, sqlite3, ssl, sys, threading, time, tomllib
+import argparse, base64, email.utils, hashlib, hmac, http.client, json, math, os, re, shutil, socket, sqlite3, ssl, sys, threading, time, tomllib
 import urllib.error, urllib.parse, urllib.request
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 STARTED = time.time()
 STEP = 5          # s between router traffic readings (lined up with the clock)
 RATE_WINDOW = 15  # s: speeds are taken over at least this (the meter moves in whole MB above 10 GB)
@@ -783,6 +783,71 @@ class StatsHistory:
         return {"end": end, "slot_s": slot, "n": n, "full": full, "series": out}
 
 
+# ---------- HTTPS on the panels' behalf: the radar app's map, radar and weather, and the Spotify Web API ----------
+# A panel's TLS connection costs internal RAM it can't spare, so the hub makes these requests and passes the replies on
+# over plain HTTP. Verified against the system's CAs (unlike the self-signed router and printer, which are pinned).
+PROXY_HOSTS = ("services.arcgisonline.com", "opengeo.ncep.noaa.gov", "api.weather.gov")
+UA = "ServerPanel/1.0 (ESP32-P4 home dashboard)"
+_https = threading.local()  # kept connections, per host and server thread (a panel's kept connection is one thread)
+
+
+def https(method, url, body=None, headers=None):
+    """(status, response, body bytes): the response for its headers. Retries once on a kept connection gone stale."""
+    u = urllib.parse.urlsplit(url)
+    pool = _https.__dict__.setdefault("pool", {})
+    path = u.path + ("?" + u.query if u.query else "")
+    for attempt in range(2):
+        c = pool.get(u.hostname)
+        if c is None:
+            c = pool[u.hostname] = http.client.HTTPSConnection(u.hostname, timeout=10, context=ssl.create_default_context())
+        try:
+            c.request(method, path, body, {"User-Agent": UA, **(headers or {})})
+            r = c.getresponse()
+            return r.status, r, r.read()
+        except (OSError, http.client.HTTPException):
+            c.close()
+            pool.pop(u.hostname, None)
+            if attempt:
+                raise
+
+
+class Spotify:
+    """The Spotify Web API for the panels: the hub holds the app's credentials and the refresh token ([spotify] in
+    hub.toml, from tools/spotify_auth.py), refreshes the access token hourly, and forwards each call."""
+    def __init__(self, cfg):
+        self.auth = base64.b64encode(f"{cfg['client_id']}:{cfg['client_secret']}".encode()).decode()
+        self.refresh, self.token, self.until, self.lock = cfg["refresh"], "", 0.0, threading.Lock()
+
+    def access(self, force=False):
+        with self.lock:
+            if force or time.time() >= self.until:
+                st, _, b = https("POST", "https://accounts.spotify.com/api/token",
+                                 urllib.parse.urlencode({"grant_type": "refresh_token", "refresh_token": self.refresh}),
+                                 {"Authorization": "Basic " + self.auth, "Content-Type": "application/x-www-form-urlencoded"})
+                try:
+                    j = json.loads(b or b"{}")
+                except ValueError:
+                    j = {}
+                if st != 200 or "access_token" not in j:
+                    e = j.get("error", "")
+                    raise RuntimeError("Spotify login expired: run tools/spotify_auth.py again" if e == "invalid_grant" else
+                                       "Spotify rejected client_id / client_secret in hub.toml" if e == "invalid_client" else
+                                       f"Spotify login failed (HTTP {st})")
+                self.token, self.until = j["access_token"], time.time() + j.get("expires_in", 3600) - 60
+            return self.token
+
+    def call(self, method, path, body):
+        """(status, response, body) of api.spotify.com/v1/<path>; a 401 refreshes the token and tries once more."""
+        for attempt in range(2):
+            h = {"Authorization": "Bearer " + self.access(force=attempt > 0), "Content-Length": str(len(body))}
+            if body:
+                h["Content-Type"] = "application/json"
+            st, r, b = https(method, "https://api.spotify.com/v1/" + path, body, h)
+            if st != 401:
+                break
+        return st, r, b
+
+
 # ---------- what the panels ask for ----------
 class Hub:
     def __init__(self, cfg, store, csv=None):
@@ -799,6 +864,8 @@ class Hub:
         pr = cfg.get("printer", {})
         self.printer = Printer(pr, store, csv) if pr.get("host") and pr.get("code") else None
         self.camera = Camera(pr, store) if self.printer else None
+        sp = cfg.get("spotify", {})
+        self.spotify = Spotify(sp) if sp.get("refresh") and sp.get("client_id") else None
         self.history = StatsHistory(self, store)
 
     def sources(self):
@@ -896,12 +963,48 @@ def handler(hub, token):
         timeout = 10  # drop a connection that stalls, so idle ones can't pile up threads
 
         def reply(self, code, obj):
-            b = json.dumps(obj, separators=(",", ":")).encode()
+            self.raw(code, json.dumps(obj, separators=(",", ":")).encode(), "application/json")
+
+        def raw(self, code, body, ctype=None, **headers):
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(b)))
+            if ctype:
+                self.send_header("Content-Type", ctype)
+            for k, v in headers.items():
+                self.send_header(k.replace("_", "-"), v)
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(b)
+            self.wfile.write(body)
+
+        def body(self, limit=65536):
+            n = max(0, int(self.headers.get("Content-Length") or 0))
+            self.close_connection |= n > limit  # the rest stays unread: don't reuse the connection
+            return self.rfile.read(min(n, limit))
+
+        def spotify(self, method):
+            """/api/v1/spotify/<path>: the same call to api.spotify.com/v1/<path>, with the hub's token."""
+            if not self.authed():
+                return
+            body = self.body() if method != "GET" else b""
+            if not hub.spotify:
+                return self.reply(404, {"error": {"status": 404, "message": "Spotify isn't set up on the hub ([spotify] in hub.toml)"}})
+            try:
+                st, r, b = hub.spotify.call(method, self.path[len("/api/v1/spotify/"):], body)
+            except RuntimeError as e:
+                return self.reply(502, {"error": {"status": 502, "message": str(e)}})
+            except (OSError, http.client.HTTPException):
+                return self.reply(502, {"error": {"status": 502, "message": "no answer from Spotify"}})
+            extra = {"Retry_After": r.getheader("Retry-After")} if r.getheader("Retry-After") else {}
+            self.raw(st, b, r.getheader("Content-Type"), **extra)
+
+        def do_PUT(self):
+            if self.path.startswith("/api/v1/spotify/"):
+                return self.spotify("PUT")
+            self.authed() and self.reply(404, {"error": "not found"})
+
+        def do_DELETE(self):
+            if self.path.startswith("/api/v1/spotify/"):
+                return self.spotify("DELETE")
+            self.authed() and self.reply(404, {"error": "not found"})
 
         def authed(self):
             got = self.headers.get("Authorization", "")
@@ -914,8 +1017,21 @@ def handler(hub, token):
             path, _, query = self.path.partition("?")
             if path == "/api/v1/health":
                 return self.reply(200, hub.health())
+            if path.startswith("/api/v1/spotify/"):
+                return self.spotify("GET")
             if not self.authed():
                 return
+            if path == "/api/v1/proxy":
+                # ?url=<https URL, encoded>: GET it for the panel (the radar app's hosts only)
+                url = urllib.parse.parse_qs(query).get("url", [""])[0]
+                u = urllib.parse.urlsplit(url)
+                if u.scheme != "https" or u.hostname not in PROXY_HOSTS:
+                    return self.reply(400, {"error": "url: https on " + ", ".join(PROXY_HOSTS)})
+                try:
+                    st, r, b = https("GET", url)
+                except (OSError, http.client.HTTPException):
+                    return self.reply(502, {"error": f"no answer from {u.hostname}"})
+                return self.raw(st, b, r.getheader("Content-Type"))
             if path == "/api/v1/stats":
                 # ?hist=<group>&window=<w>&since=<end>: also that group's graph history (only what's new after since)
                 a = dict(p.partition("=")[::2] for p in query.split("&") if p)
@@ -940,13 +1056,7 @@ def handler(hub, token):
                 except ValueError:
                     return self.reply(400, {"error": "after: a frame number"})
                 seq, jpg = hub.camera.get(after)
-                self.send_response(200 if jpg else 204)
-                self.send_header("X-Frame", str(seq))
-                if jpg:
-                    self.send_header("Content-Type", "image/jpeg")
-                self.send_header("Content-Length", str(len(jpg or b"")))
-                self.end_headers()
-                return self.wfile.write(jpg or b"")
+                return self.raw(200 if jpg else 204, jpg or b"", "image/jpeg" if jpg else None, X_Frame=str(seq))
             if path == "/api/v1/network":
                 return self.reply(200, hub.network())
             if path == "/api/v1/network/queries":
@@ -965,14 +1075,14 @@ def handler(hub, token):
             self.reply(404, {"error": "not found"})
 
         def do_POST(self):
+            if self.path.startswith("/api/v1/spotify/"):
+                return self.spotify("POST")
             if not self.authed():
                 return
             if self.path != "/api/v1/network/pihole/blocking":
                 return self.reply(404, {"error": "not found"})
             try:
-                n = max(0, int(self.headers.get("Content-Length") or 0))
-                self.close_connection |= n > 1024  # the rest stays unread: don't reuse the connection
-                s = json.loads(self.rfile.read(min(n, 1024)) or b"{}").get("seconds")
+                s = json.loads(self.body(1024) or b"{}").get("seconds")
                 if not isinstance(s, int) or not 0 <= s <= 86400:
                     raise ValueError
             except (ValueError, AttributeError):

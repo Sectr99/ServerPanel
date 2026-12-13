@@ -1,19 +1,16 @@
-// Spotify app: what's playing on the user's account, and its controls, over the Spotify Web API (HTTPS with a
-// bearer token, refreshed hourly from the refresh token in config.h; tools/spotify_auth.py gets that one).
+// Spotify app: what's playing on the user's account, and its controls, over the Spotify Web API, through the hub
+// (/api/v1/spotify/...: the hub holds the login from tools/spotify_auth.py and the token, and makes the HTTPS calls).
 // Polls GET /me/player every 2 s (5 s while nothing plays), sends the controls tapped, checks whether each new track
-// is in Liked Songs, and fetches the album art when it changes. The art comes from Spotify's image CDN over plain
-// HTTP, so the only TLS connection is the API's (~35 KB of internal RAM; the token endpoint shares it, reconnecting
-// about once an hour). The task only exists while the app is on screen (plus a 30 s linger), so panels that never
+// is in Liked Songs, and fetches the album art when it changes. The art comes straight from Spotify's image CDN over
+// plain HTTP: no TLS connection on the panel. The task only exists while the app is on screen (plus a 30 s linger), so panels that never
 // open it don't spend its stack.
 #include "spotify.h"
 #include "config.h"
 #include "sdcard.h"
 #include "ui.h"
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
-#include <base64.h>
 #include <algorithm>
 #include "psram_json.h"
 
@@ -33,35 +30,26 @@ static LGFX_Sprite art;
 static uint32_t artTint = 0;  // its colour, for the background
 static bool artFresh = false;
 
-// ponytail: TLS without a cert check, like the other HTTPS sources; pin Spotify's CA if that matters.
-static WiFiClientSecure tlsNet;
-static HTTPClient tlsHttp;
-static String tlsHost;
-static WiFiClient artNet;
-static HTTPClient artHttp;
-static String token;
-static uint32_t tokenUntil = 0, waitUntil = 0;  // waitUntil: a 429's Retry-After, or a failed token refresh
+static constexpr const char* API = "https://api.spotify.com/v1/";
+static WiFiClient hubNet, artNet;
+static HTTPClient hubHttp, artHttp;
+static uint32_t waitUntil = 0;  // a 429's Retry-After
 
-// method + url [+ form body]: the HTTP status (<= 0: no answer); the reply's body to *reply. range: a Range header.
-static int request(const char* method, const String& url, const String& body, String* reply, const char* range = nullptr) {
-  const bool tls = url.startsWith("https://");
-  HTTPClient& http = tls ? tlsHttp : artHttp;
-  WiFiClient& net = tls ? tlsNet : artNet;
-  if (tls) {  // one TLS connection for both Spotify hosts: a new host closes it first
-    String host = url.substring(8, url.indexOf('/', 8));
-    if (host != tlsHost) { tlsHttp.end(); tlsNet.stop(); tlsHost = host; }
-  }
+// method + url [+ JSON body]: the HTTP status (<= 0: no answer); the reply's body to *reply. range: a Range header.
+// Web API URLs (https://api.spotify.com/v1/...) go to the hub, which adds the token; the rest (album art) direct.
+static int request(const char* method, String url, const String& body, String* reply, const char* range = nullptr) {
+  const bool api = url.startsWith(API);
+  if (api) url = String(HUB_URL) + "/api/v1/spotify/" + url.substring(strlen(API));
+  HTTPClient& http = api ? hubHttp : artHttp;
+  WiFiClient& net = api ? hubNet : artNet;
   for (int attempt = 0; attempt < 2; attempt++) {
     bool reused = net.connected();
     http.setReuse(true);
     http.setConnectTimeout(3000);
     http.setTimeout(4000);  // under the 5 s task watchdog, in case the task ever runs above idle priority
     if (!http.begin(net, url)) return -1;
-    if (url.indexOf("//accounts.") > 0) {
-      http.addHeader("Authorization", "Basic " + base64::encode(SPOTIFY_CLIENT_ID ":" SPOTIFY_CLIENT_SECRET));
-      http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-    } else if (tls) {
-      http.addHeader("Authorization", "Bearer " + token);
+    if (api) {
+      http.addHeader("Authorization", "Bearer " HUB_TOKEN);
       if (body.length()) http.addHeader("Content-Type", "application/json");
     }
     if (range) http.addHeader("Range", range);
@@ -71,7 +59,7 @@ static int request(const char* method, const String& url, const String& body, St
     if (code <= 0 && reused) { http.end(); net.stop(); continue; }  // the kept connection had gone stale
     if (code == 429) waitUntil = millis() + 1000 * std::max(1L, http.header("Retry-After").toInt());
     // No body to read on a 204 (volume, seek...), and HTTPClient doesn't know that: without a Content-Length it read
-    // on until Spotify closed the kept connection, which hung this task after the first volume change.
+    // on until the server closed the kept connection, which hung this task after the first volume change.
     String r = code > 0 && code != 204 ? http.getString() : String();
     http.end();
     if (reply) *reply = r;
@@ -97,24 +85,6 @@ static void apiError(const char* what, int code, const String& reply) {
   const char* m = deserializeJson(doc, reply) ? "" : doc["error"]["message"] | "";
   snprintf(msg, sizeof msg, "%s: HTTP %d %s", what, code, m);
   setError(msg);
-}
-
-static bool refreshToken() {
-  String reply;
-  int code = request("POST", "https://accounts.spotify.com/api/token",
-                     "grant_type=refresh_token&refresh_token=" SPOTIFY_REFRESH, &reply);
-  JsonDocument doc(&psram);
-  if (code == 200 && !deserializeJson(doc, reply) && doc["access_token"].is<const char*>()) {
-    token = doc["access_token"].as<const char*>();
-    tokenUntil = millis() + (doc["expires_in"] | 3600) * 1000UL - 60000;  // a minute early
-    return true;
-  }
-  const char* e = code > 0 && !deserializeJson(doc, reply) ? doc["error"] | "" : "";
-  setError(!strcmp(e, "invalid_grant")    ? "Spotify login expired: run tools/spotify_auth.py again"
-           : !strcmp(e, "invalid_client") ? "Spotify rejected SPOTIFY_CLIENT_ID / SECRET"
-           : code > 0                     ? "Spotify login failed"
-                                          : "OFFLINE  /  no answer from Spotify");
-  return false;
 }
 
 // Liked Songs, per item: asked once per new track, and set by the like control.
@@ -200,7 +170,6 @@ static char lastError[72];  // getJson's last failure, for the library sheet
 static bool getJson(const String& url, JsonDocument& doc, const JsonDocument& filter) {
   String r;
   int code = request("GET", url, "", &r);
-  if (code == 401) tokenUntil = millis();  // refresh before the next request
   if (code != 200) {
     JsonDocument e(&psram);
     const char* m = code > 0 && !deserializeJson(e, r) ? e["error"]["message"] | "" : "";
@@ -390,7 +359,6 @@ static bool poll() {
   const uint32_t gen = cmdGen;
   String reply;
   int code = request("GET", "https://api.spotify.com/v1/me/player?additional_types=episode", "", &reply);
-  if (code == 401) { tokenUntil = millis(); return false; }  // the token expired early: refresh, then poll again
   if (code != 200 && code != 204) { apiError("Spotify", code, reply); return false; }
   Spotify s;
   String img;
@@ -483,7 +451,6 @@ static void send(const Cmd& c) {
   }
   String reply;
   int code = request(method, url, "", &reply);
-  if (code == 401 && refreshToken()) code = request(method, url, "", &reply);
   if (code >= 200 && code < 300 && c.cmd == SP_LIKE) liked = c.arg;
   // Errors: mostly 404 (no active device) or 403 (the device or track doesn't allow it). The next poll undoes the tap.
   JsonDocument doc(&psram);
@@ -492,24 +459,20 @@ static void send(const Cmd& c) {
 }
 
 static void closeAll() {
-  tlsHttp.end();
-  tlsNet.stop();  // frees the TLS buffers, whatever state the connection was in
-  tlsHost = "";
+  hubHttp.end();
+  hubNet.stop();
   artHttp.end();
   artNet.stop();
 }
 
 static void task(void*) {
   static const char* keep[] = {"Retry-After"};
-  tlsHttp.collectHeaders(keep, 1);
+  hubHttp.collectHeaders(keep, 1);
   uint32_t pollAt = 0;
   for (;;) {
     if (!(wantMs && millis() - wantMs < 30000)) break;  // off screen for 30 s, or spotifyStop()
     if (WiFi.status() != WL_CONNECTED || int32_t(millis() - waitUntil) < 0) { vTaskDelay(pdMS_TO_TICKS(200)); continue; }
     active = true;
-    if (!token.length() || int32_t(millis() - tokenUntil) >= 0) {
-      if (!refreshToken()) { waitUntil = millis() + 30000; continue; }
-    }
     Cmd c;
     while (xQueueReceive(cmds, &c, 0) == pdTRUE) { send(c); pollAt = millis() + 700; }  // Spotify takes a moment
     if (int32_t(millis() - pollAt) >= 0) pollAt = millis() + (poll() ? 2000 : 5000);
@@ -530,12 +493,9 @@ static void task(void*) {
 }
 
 void spotifyBegin() {
-  if (!*SPOTIFY_REFRESH) return;
+  if (!*HUB_URL) return;
   cmds = xQueueCreate(4, sizeof(Cmd));
   artLock = xSemaphoreCreateMutex();
-  // Verify Spotify's certificates against the root CA bundle built into the framework: this connection carries the
-  // client secret (token refresh) and the access token.
-  tlsNet.useBuiltinCACertBundle();
 }
 
 void spotifyWant(bool on) {

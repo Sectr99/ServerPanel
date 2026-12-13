@@ -33,6 +33,14 @@ code = ""          # LAN access code: Settings > WLAN/Network
 # cert = ""        # pinned on first connect, like the router's
 # camera_cert = "" # the camera port's, pinned the same way
 
+# Spotify app: the hub makes the Web API calls for the panels. Run  python tools/spotify_auth.py  on a PC (it needs
+# your own Spotify developer app, whose owner needs Premium: docs/SETUP.md) and paste the block it prints here.
+# Empty refresh = off.
+[spotify]
+client_id = ""
+client_secret = ""
+refresh = ""
+
 # Netgear router (SOAP over HTTPS). Empty host = off.
 [router]
 host = "192.168.1.1"

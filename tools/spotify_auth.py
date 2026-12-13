@@ -1,18 +1,16 @@
-"""One-time Spotify login for the panel's Spotify app: gets a refresh token and saves it, with your app's client ID
-and secret, to SPOTIFY_* in src/config.h. Python 3, no packages needed.
+"""One-time Spotify login for the panels' Spotify app: gets a refresh token and prints it, with your app's client ID
+and secret, as the [spotify] block for the hub's hub.toml (the hub makes the Spotify calls). Python 3, no packages.
 
 1. developer.spotify.com/dashboard > Create app: any name and description, Redirect URI
    http://127.0.0.1:8888/callback, and tick Web API. (Its owner needs Spotify Premium.)
 2. From the app's settings, copy the Client ID and Client secret, then run:
        python tools/spotify_auth.py
-3. Log in and agree in the browser tab that opens. Then build and flash.
+3. Log in and agree in the browser tab that opens, then put the printed block in hub.toml and restart the hub.
 """
 import base64
 import getpass
 import http.server
 import json
-import pathlib
-import re
 import secrets
 import urllib.parse
 import urllib.request
@@ -21,7 +19,6 @@ import webbrowser
 REDIRECT = "http://127.0.0.1:8888/callback"
 SCOPES = ("user-read-playback-state user-modify-playback-state user-library-read user-library-modify "
           "user-read-recently-played playlist-read-private playlist-read-collaborative")
-CONFIG = pathlib.Path(__file__).resolve().parent.parent / "src" / "config.h"
 
 
 def main():
@@ -61,13 +58,8 @@ def main():
         headers={"Authorization": "Basic " + base64.b64encode(f"{cid}:{secret}".encode()).decode()})
     refresh = json.load(urllib.request.urlopen(req))["refresh_token"]
 
-    text = CONFIG.read_text(encoding="utf-8")
-    for name, value in (("SPOTIFY_CLIENT_ID", cid), ("SPOTIFY_CLIENT_SECRET", secret), ("SPOTIFY_REFRESH", refresh)):
-        text, n = re.subn(rf'(#define {name}\s+)"[^"]*"', lambda m: f'{m.group(1)}"{value}"', text)
-        if n != 1:
-            raise SystemExit(f"{name} not found in {CONFIG}: copy the Spotify block from src/config.example.h first")
-    CONFIG.write_text(text, encoding="utf-8", newline="\n")
-    print(f"Saved to {CONFIG}. Now build and flash.")
+    print("\nPut this in the hub's hub.toml (it holds secrets: keep that file private), then restart the hub:\n")
+    print(f'[spotify]\nclient_id = "{cid}"\nclient_secret = "{secret}"\nrefresh = "{refresh}"')
 
 
 if __name__ == "__main__":

@@ -1954,9 +1954,8 @@ static void drawSettings(const Data& d, const Status& st, const tm* clock, const
     case SEC_SPOTIFY: {
       static const char* const tabL[] = {"Playing", "Library", "Devices"};
       tabRow(FN_SPOTIFY, tabL, 3);
-      info("Account", !*SPOTIFY_REFRESH ? "not linked" : st.spotify ? "connected" : "connects when open",
-           *SPOTIFY_REFRESH ? C_TEXT : C_AMBER);
-      if (!*SPOTIFY_REFRESH) note("Link it with tools/spotify_auth.py (see docs/SETUP.md).");
+      info("Account", !*HUB_URL ? "no hub" : st.spotify ? "connected" : "connects when open", *HUB_URL ? C_TEXT : C_AMBER);
+      if (!*HUB_URL) note("Spotify goes through the hub: set HUB_URL (see docs/SETUP.md).");
       break;
     }
     case SEC_JELLYFIN: {
@@ -3017,7 +3016,7 @@ void uiSpotifyCover(int i, const LGFX_Sprite& c) {
   memcpy(spCovers[i].getBuffer(), const_cast<LGFX_Sprite&>(c).getBuffer(), size_t(SPOTIFY_COVER) * SPOTIFY_COVER * 2);
   spCoverHave[i] = true;
 }
-static bool spSetUp() { return *SPOTIFY_REFRESH || sp.active; }  // or the preview's sample state
+static bool spSetUp() { return *HUB_URL || sp.active; }  // or the preview's sample state
 void uiSpotify(const Spotify& s) {
   sp = s;
 }

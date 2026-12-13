@@ -206,6 +206,17 @@ and hands every panel the newest frame: a long poll that answers once there's a 
 1280x720 JPEG, ~46 KB, `X-Frame: <its number>`), or `204` after 2 s with none (the stream starting, or stopped: frames
 over 5 s old aren't served). About 1 frame a second.
 
+### `GET /api/v1/proxy?url=<https URL, percent-encoded>` and `/api/v1/spotify/<path>`
+
+Hub 0.6.0: HTTPS on the panels' behalf, so the panels open no TLS connection (each cost internal RAM they can't
+spare). `proxy` GETs a URL on the radar app's hosts only (`services.arcgisonline.com`, `opengeo.ncep.noaa.gov`,
+`api.weather.gov`; anything else: 400) and passes the reply on with its status and Content-Type. `spotify` forwards
+GET/PUT/POST/DELETE to `https://api.spotify.com/v1/<path>` with the hub's access token (`[spotify]` in hub.toml:
+client_id, client_secret and the refresh token from `tools/spotify_auth.py`; refreshed hourly, and once more on a
+401), passing Retry-After through. A login problem comes back as 502 with Spotify's error shape
+(`{"error": {"status", "message"}}`). Connections to each host are kept per server thread, and certificates are
+verified against the system CAs.
+
 ### `GET /api/v1/health`
 
 No token. Version, uptime, and per source: up, last success, last error. For the About page and for checking the

@@ -11,6 +11,12 @@ Where things stand, to resume from. Update this file at the end of a session. De
 
 Panel C was faulty and returned. IPs and MACs: comments in `ota.ini` (git-ignored). Flash any panel by IP: `pio run -e p4-ota -t upload --upload-port <ip>`. Location (radar ZIP) and settings are per panel.
 
+## New: no TLS on the panels: the radar's and Spotify's HTTPS through the hub (2026-12-12; hub 0.6.0 written, not released)
+- The hub makes the radar app's HTTPS requests (`/api/v1/proxy?url=`, Esri/NOAA/weather.gov only) and Spotify's Web API calls (`/api/v1/spotify/<path>`, with the login in `[spotify]` in hub.toml and the token refreshed on the hub); the panels talk plain HTTP to it. The panels now open no TLS connection at all. `tools/spotify_auth.py` prints the hub.toml block instead of writing config.h. The camera/radar/Spotify turn-taking stays for now (check on B whether it's still needed).
+- Crash fix (in the same firmware): at 23:07 all three panels crashed when the hub restarted for 0.5.0. The fetch task's stack overflowed: `Data` (9.6 KB, 552 B more with the print log) lived on its 12 KB stack, and an HTTP error's log line needed more. Its copy is in PSRAM now; the "hub: stats -> HTTP" line logs the task's least free stack. A and D still run the old firmware and will crash again whenever the hub restarts.
+- Tested: local hub against the live services (tiles, radar, weather, Spotify player and devices; other hosts refused); self-test; firmware build (internal RAM 70.0%); preview.
+- Next: the user adds `[spotify]` to hub.toml (values from config.h's SPOTIFY_*, then delete those lines), release 0.6.0, update the container, flash B, test radar, Spotify, camera and the rest on B, then A and D.
+
 ## New: the hub restreams the printer's camera (2026-12-12; hub 0.5.0 written, not released or flashed yet)
 - The printer serves only two camera streams: with three panels on the Printer app, one got no camera (A's log: `camera connect failed`; a third connection from the PC timed out too). The hub now keeps one stream while any panel watches and long-polls the newest frame to each (`/api/v1/printer/camera`); panels fetch over plain HTTP, no TLS. Tested from a local hub against the real printer: 14 frames in 15 s, ~46 KB each.
 - Next: release 0.5.0, update the container, flash B, check all three show the camera, then A and D.

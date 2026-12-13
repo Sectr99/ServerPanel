@@ -4,12 +4,12 @@
 // Runs in its own task while the radar app is on screen: builds the base map once per place and zoom (kept, so
 // switching zoom back is instant), fetches the past hour every 5 min, and plays it as a loop, composing each frame
 // here so loop() only copies the finished picture. It also looks up ZIP codes for the location sheet
-// (api.zippopotam.us), whether or not the map is showing.
+// (api.zippopotam.us), whether or not the map is showing. The HTTPS sources (map, radar, weather) come through the hub
+// (/api/v1/proxy), so the panel needs no TLS connection for them.
 #include "radar.h"
 #include "config.h"
 #include "ui.h"
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include "psram_json.h"
@@ -39,16 +39,14 @@ static char zipAsk[6];
 static volatile bool zipAsked = false;
 static struct { bool ready, ok; char zip[6], place[28]; float lat, lon; } answer;
 
-// Esri's map tiles and NOAA's radar are HTTPS-only. They share one TLS connection (a second would cost ~35 KB of
-// internal RAM), reconnecting when the host changes; the ZIP lookup is plain HTTP.
-// ponytail: TLS without a cert check (public imagery, worst case a wrong picture); pin their CAs if that matters.
-static WiFiClient zipNet;
-static WiFiClientSecure tlsNet;
-static HTTPClient tlsHttp, zipHttp;
-static String tlsHost;
+// Esri's map tiles, NOAA's radar and the weather service are HTTPS-only: the hub fetches them (verifying their
+// certificates) and passes them on over one kept plain-HTTP connection. The ZIP lookup is plain HTTP, direct.
+static WiFiClient zipNet, hubNet;
+static HTTPClient hubHttp, zipHttp;
 
 // GET url into a PSRAM buffer, grown as needed. Retries once if a kept connection had gone stale.
-static bool fetch(HTTPClient& http, WiFiClient& net, const String& url, uint8_t*& buf, size_t& cap, size_t& len) {
+static bool fetch(HTTPClient& http, WiFiClient& net, const String& url, uint8_t*& buf, size_t& cap, size_t& len,
+                  bool hub = false) {
   for (int attempt = 0; attempt < 2; attempt++) {
     bool reused = net.connected();
     http.setReuse(true);
@@ -56,10 +54,11 @@ static bool fetch(HTTPClient& http, WiFiClient& net, const String& url, uint8_t*
     http.setTimeout(4000);  // under the 5 s task watchdog, in case the task ever runs above idle priority
     http.setUserAgent("ServerPanel/1.0 (ESP32-P4 home dashboard)");
     if (!http.begin(net, url)) return false;
+    if (hub) http.addHeader("Authorization", "Bearer " HUB_TOKEN);
     int code = http.GET();
     if (code <= 0 && reused) { http.end(); net.stop(); continue; }
     if (code != 200) {
-      logOut.printf("radar: %s -> HTTP %d\n", url.substring(0, 90).c_str(), code);
+      logOut.printf("radar: %s -> HTTP %d\n", url.substring(hub ? url.indexOf("url=") + 4 : 0).substring(0, 90).c_str(), code);
       http.end();
       return false;
     }
@@ -78,12 +77,15 @@ static bool fetch(HTTPClient& http, WiFiClient& net, const String& url, uint8_t*
   return false;
 }
 
-// HTTPS GET over the shared connection. HTTPClient reuses whatever connection is open, so a new host closes it first.
-static bool fetchTls(const String& url, uint8_t*& buf, size_t& cap, size_t& len) {
-  if (!wantMs) return false;  // radarStop(): give the RAM back now, not after the rest of a map or a loop
-  String host = url.substring(8, url.indexOf('/', 8));
-  if (host != tlsHost) { tlsHttp.end(); tlsNet.stop(); tlsHost = host; }
-  return fetch(tlsHttp, tlsNet, url, buf, cap, len);
+// An HTTPS URL, fetched by the hub.
+static bool fetchHttps(const String& url, uint8_t*& buf, size_t& cap, size_t& len) {
+  if (!wantMs || !*HUB_URL) return false;  // radarStop(): stop now, not after the rest of a map or a loop
+  String q = String(HUB_URL) + "/api/v1/proxy?url=";
+  for (const char* c = url.c_str(); *c; c++) {  // percent-encode all but unreserved characters
+    if (isalnum((unsigned char)*c) || strchr("-._~", *c)) q += *c;
+    else { char h[4]; snprintf(h, sizeof h, "%%%02X", (unsigned char)*c); q += h; }
+  }
+  return fetch(hubHttp, hubNet, q, buf, cap, len, true);
 }
 
 // Esri's World Dark Gray canvas: a JPEG base layer, and a transparent PNG layer of place names drawn over the radar.
@@ -98,7 +100,7 @@ static String esriTile(const char* layer, int z, int x, int y) {
 static bool layerTile(const char* layer, int z, int x, int y, const uint8_t*& img, size_t& len) {
   static uint8_t* buf = nullptr;
   static size_t cap = 0;
-  if (!fetchTls(esriTile(layer, z, x, y), buf, cap, len)) return false;
+  if (!fetchHttps(esriTile(layer, z, x, y), buf, cap, len)) return false;
   img = buf;
   return true;
 }
@@ -135,7 +137,7 @@ static void lookupZip(const char* zip) {
   xSemaphoreGive(lock);
 }
 
-// ---------- local weather: api.weather.gov (NWS), over the same shared TLS connection ----------
+// ---------- local weather: api.weather.gov (NWS), through the hub like the map ----------
 // /points/<lat>,<lon> gives the place's forecast URL and nearby stations (looked up once per place); then current
 // conditions from the nearest station and the forecast every 10 min, and active alerts every 2 min.
 static Weather *wxWork, *wxShared;  // built here; handed to loop() under `lock` (heap: ~5 KB each, so PSRAM)
@@ -148,7 +150,7 @@ static bool getWx(const String& url, JsonDocument& doc, const JsonDocument& filt
   static uint8_t* buf = nullptr;
   static size_t cap = 0;
   size_t len;
-  if (!fetchTls(url, buf, cap, len)) return false;
+  if (!fetchHttps(url, buf, cap, len)) return false;
   DeserializationError e = deserializeJson(doc, buf, len, DeserializationOption::Filter(filter));
   if (e) logOut.printf("radar: weather JSON: %s\n", e.c_str());
   return !e;
@@ -393,9 +395,7 @@ static void task(void*) {
     portENTER_CRITICAL(&viewMux); v = want; portEXIT_CRITICAL(&viewMux);
     bool on = wantMs && millis() - wantMs < 30000 && WiFi.status() == WL_CONNECTED;
     if (!on || v.z < 0) {
-      // Free its TLS memory until shown again. Not `if (connected())`: once the server drops an idle keep-alive
-      // connection that's false, but the TLS buffers stay allocated until stop().
-      if (tlsHost.length()) { tlsHttp.end(); tlsNet.stop(); tlsHost = ""; }
+      if (active) { hubHttp.end(); hubNet.stop(); }  // the kept connection to the hub, until shown again
       active = false;
       // Once, 20 s after boot (past the busy start): the saved place's map from the card, so the radar opens on it
       // at once. Reading it took 4-6 s, which used to be spent with the app open.
@@ -463,7 +463,7 @@ static void task(void*) {
                  "&WIDTH=%d&HEIGHT=%d&FORMAT=image/png&TRANSPARENT=true%s",
                  minX, minY, maxX, maxY, RADAR_W, RADAR_H, when);
         Frame& f = frames[k];
-        if (fetchTls(url, f.png, f.cap, f.len)) {
+        if (fetchHttps(url, f.png, f.cap, f.len)) {
           f.t = clockOk ? t : 0;
           ok[k] = true;
           got++;
@@ -512,10 +512,9 @@ void radarBegin() {
   lock = xSemaphoreCreateMutex();
   wxWork = new Weather;
   wxShared = new Weather;
-  tlsNet.setInsecure();
   // Idle priority: HTTPClient's reads (Stream::timedRead) busy-wait for slow data without yielding, and at priority 1
   // a server that stalls for 5 s starved the idle task and tripped the task watchdog. At 0 the idle task shares the
-  // core, and every other task (data, printer, camera) comes first. Deep stack: TLS handshakes.
+  // core, and every other task (data, printer, camera) comes first.
   xTaskCreatePinnedToCore(task, "radar", 16384, nullptr, tskIDLE_PRIORITY, nullptr, 0);
 }
 

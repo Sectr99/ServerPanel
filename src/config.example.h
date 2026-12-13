@@ -59,15 +59,10 @@
 #define JELLYFIN_URL "http://192.168.1.99:8096"
 #define JELLYFIN_KEY ""
 
-// --- The hub (docs/HUB.md): a container that polls the PC, the NAS, the router and the Pi-holes for every panel ---
+// --- The hub (docs/HUB.md): a container that polls the PC, the NAS, the printer, the router and the Pi-holes for
+// every panel, and makes the radar's and Spotify's HTTPS calls for it (Spotify's login lives in its hub.toml) ---
 // Its address and the panel_token from its hub.toml (the sources' addresses and credentials live there, not here).
-// Empty HUB_URL = Server Stats and the Network app off.
+// Empty HUB_URL = Server Stats, the printer, the radar's map, Spotify and the Network app off.
 #define HUB_URL   "http://192.168.1.99:8787"
 #define HUB_TOKEN ""
 
-// --- Spotify app: now playing and controls over the Spotify Web API. Empty SPOTIFY_REFRESH = off ---
-// Your own Spotify developer app (its owner needs Premium) and a refresh token from tools/spotify_auth.py: see the
-// README's Spotify section.
-#define SPOTIFY_CLIENT_ID     ""
-#define SPOTIFY_CLIENT_SECRET ""
-#define SPOTIFY_REFRESH       ""

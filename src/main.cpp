@@ -121,7 +121,9 @@ static void fetchStats(Data& d) {
   const bool ok = code == 200 && !deserializeJson(doc, statsHttp.getString());
   statsHttp.end();
   static bool wasOk = true;  // log the changes, not every 2 s while the hub is away
-  if (ok != wasOk) ok ? logOut.println("hub: stats back") : logOut.printf("hub: stats -> HTTP %d\n", code);
+  if (ok != wasOk)  // with the fetch task's least free stack so far (an error's log line once overflowed it)
+    ok ? logOut.println("hub: stats back")
+       : logOut.printf("hub: stats -> HTTP %d (stack free %u)\n", code, unsigned(uxTaskGetStackHighWaterMark(nullptr)));
   wasOk = ok;
   if (!ok) return;
   if (hist && doc["hist"]["end"].is<double>()) {
@@ -194,7 +196,9 @@ static void fetchStats(Data& d) {
 }
 
 static void fetchTask(void*) {
-  Data d;
+  // Not on the stack: Data is ~10 KB, and on this 12 KB stack it left too little for an HTTP error's log line (all
+  // three panels crashed when the hub restarted). PSRAM, since internal RAM is the scarce kind.
+  Data& d = *new (ps_malloc(sizeof(Data))) Data();
   bool wasUp = false;
   for (;;) {
     uint32_t t0 = millis();
