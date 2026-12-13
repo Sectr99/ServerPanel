@@ -11,7 +11,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 STARTED = time.time()
 STEP = 5          # s between router traffic readings (lined up with the clock)
 RATE_WINDOW = 15  # s: speeds are taken over at least this (the meter moves in whole MB above 10 GB)
@@ -148,17 +148,17 @@ def tag(x, name):
     return m.group(1) if m else ""
 
 
-def pin_check(store, name, pin, der):
+def pin_check(store, name, pin, der, section=None, key="cert"):
     """Trust on first use for a self-signed certificate: remember its SHA-256, then refuse a different one before any
-    password is sent (pin = the one hub.toml accepts instead)."""
+    password is sent (pin = the one hub.toml accepts instead: `key` under [section])."""
     fp = hashlib.sha256(der).hexdigest()
     want = pin or store.get(f"{name}_cert")
     if not want:
         store.put(f"{name}_cert", fp)
         log(f"{name}: certificate pinned, sha256 {fp}")
     elif fp != want:
-        log(f"{name}: certificate changed to sha256 {fp}: refusing to log in. If the {name} really has a new one "
-            f"(a reset or firmware update), put  cert = \"{fp}\"  under [{name}] in hub.toml and restart.")
+        log(f"{name}: certificate changed to sha256 {fp}: refusing to log in. If it really has a new one (a reset or "
+            f"firmware update), put  {key} = \"{fp}\"  under [{section or name}] in hub.toml and restart.")
         raise RuntimeError(f"{name.capitalize()} certificate changed")
 
 
@@ -622,6 +622,75 @@ class Printer(Source):
                 "rows": [{"end": e, "secs": max(0, e - a), "ok": st == "FINISH", "name": n} for a, e, st, n in rows[:8]]}
 
 
+class Camera:
+    """The printer's camera (P1 "LAN liveview": TLS 6000, an 80-byte login, then 16-byte headers each followed by a
+    1280x720 JPEG, about 1/s), restreamed: the printer serves only two streams at once, so the hub keeps one open while
+    any panel has asked for a frame in the last 30 s, and every panel long-polls it for the newest (get)."""
+    def __init__(self, cfg, store):
+        self.host, self.code, self.store = cfg["host"], cfg["code"], store
+        self.pin = cfg.get("camera_cert", "").lower().replace(":", "")
+        self.frame, self.seq, self.at, self.wanted, self.error = b"", 0, 0.0, 0.0, ""
+        self.cv = threading.Condition()
+
+    def get(self, after, wait=2.0):
+        """The newest frame (seq, jpeg) once there is one newer than `after` (fresh: under 5 s old), else (seq, None)
+        after `wait` seconds."""
+        self.wanted = time.time()
+        new = lambda: self.seq != after and time.time() - self.at < 5
+        with self.cv:
+            self.cv.wait_for(new, timeout=wait)
+            return (self.seq, self.frame) if new() else (self.seq, None)
+
+    def run(self):
+        while True:
+            if time.time() - self.wanted > 30:
+                time.sleep(0.2)
+                continue
+            try:
+                self.stream()
+                err = ""
+            except (OSError, ValueError):
+                err = "No answer from the printer's camera (is LAN Only Liveview on?)"
+            except Exception as e:
+                err = str(e)[:60]
+            if err != self.error:
+                log(f"camera: {err or 'stopped'}")
+                self.error = err
+            if err:
+                time.sleep(5)
+
+    def stream(self):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE  # Bambu-signed: pinned instead (pin_check)
+        with socket.create_connection((self.host, 6000), timeout=10) as raw, ctx.wrap_socket(raw) as s:
+            pin_check(self.store, "camera", self.pin, s.getpeercert(binary_form=True), "printer", "camera_cert")
+            login = bytearray(80)
+            login[0], login[5] = 0x40, 0x30  # payload size 0x40, type 0x3000 (little-endian)
+            login[16:20] = b"bblp"
+            login[48:48 + len(self.code[:32])] = self.code[:32].encode()
+            s.sendall(login)
+            log("camera: streaming")
+            self.error = ""
+            def exact(n):
+                b = b""
+                while len(b) < n:
+                    c = s.recv(n - len(b))
+                    if not c:
+                        raise ConnectionError("closed")
+                    b += c
+                return b
+            while time.time() - self.wanted < 30:
+                h = exact(16)
+                n = h[0] | h[1] << 8 | h[2] << 16
+                if not 4 <= n <= 1 << 20:
+                    raise ValueError("bad frame header")
+                jpg = exact(n)
+                if jpg[:2] == b"\xff\xd8":
+                    with self.cv:
+                        self.frame, self.seq, self.at = jpg, self.seq + 1, time.time()
+                        self.cv.notify_all()
+
+
 # The Server Stats graph windows: 360 slots each (the panels' HIST_N), lined up with the clock.
 HIST_N = 360
 WINDOWS = {"15m": 2.5, "30m": 5, "1h": 10, "6h": 60, "24h": 240, "7d": 1680}
@@ -729,6 +798,7 @@ class Hub:
         self.unraid = Unraid(nas) if nas.get("unraid") and nas.get("unraid_key") else None
         pr = cfg.get("printer", {})
         self.printer = Printer(pr, store, csv) if pr.get("host") and pr.get("code") else None
+        self.camera = Camera(pr, store) if self.printer else None
         self.history = StatsHistory(self, store)
 
     def sources(self):
@@ -739,6 +809,8 @@ class Hub:
             if s:
                 threading.Thread(target=s.run, daemon=True, name=s.name).start()
         threading.Thread(target=self.history.run, daemon=True, name="stats history").start()
+        if self.camera:
+            threading.Thread(target=self.camera.run, daemon=True, name="camera").start()
 
     def clients(self):
         """Pi-hole clients from every instance, merged by IP, most queries first."""
@@ -859,6 +931,22 @@ def handler(hub, token):
                 if a.get("prints") and hub.printer:  # ?prints=1: the print log, for the printer's History tab
                     out["prints"] = hub.printer.log(time.time())
                 return self.reply(200, out)
+            if path == "/api/v1/printer/camera":
+                # ?after=<frame>: the newest camera frame once there's one after that (waits up to 2 s; 204 if none)
+                if not hub.camera:
+                    return self.reply(404, {"error": "no printer set up"})
+                try:
+                    after = int(dict(p.partition("=")[::2] for p in query.split("&") if p).get("after") or 0)
+                except ValueError:
+                    return self.reply(400, {"error": "after: a frame number"})
+                seq, jpg = hub.camera.get(after)
+                self.send_response(200 if jpg else 204)
+                self.send_header("X-Frame", str(seq))
+                if jpg:
+                    self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(jpg or b"")))
+                self.end_headers()
+                return self.wfile.write(jpg or b"")
             if path == "/api/v1/network":
                 return self.reply(200, hub.network())
             if path == "/api/v1/network/queries":
@@ -972,6 +1060,15 @@ def selftest():
         csv.write_text("1700000000,1700003600,FINISH,100,a, with comma\n1700010000,1700011800,FAILED,20,b\njunk\n")
         lg = Printer({"host": "x", "serial": "S", "code": "c"}, Store(":memory:"), csv).log(1700012000)
         assert lg["total"] == 2 and lg["failed"] == 1 and lg["rows"][1]["name"] == "a, with comma" and lg["secs"] == 5400
+    cam = Camera({"host": "x", "code": "c"}, Store(":memory:"))
+    assert cam.get(0, wait=0.01) == (0, None)                   # nothing yet
+    cam.frame, cam.seq, cam.at = b"\xff\xd8jpg", 3, time.time()
+    assert cam.get(0, wait=0.01) == (3, b"\xff\xd8jpg") and cam.get(3, wait=0.01) == (3, None)  # seen: wait for the next
+    threading.Timer(0.05, lambda: (setattr(cam, "seq", 4), setattr(cam, "at", time.time()),
+                                   cam.cv.__enter__(), cam.cv.notify_all(), cam.cv.__exit__(None, None, None))).start()
+    assert cam.get(3, wait=1)[0] == 4                           # a new frame wakes the waiting panel
+    cam.at = time.time() - 10
+    assert cam.get(0, wait=0.01)[1] is None                     # stale (the stream stopped): no frame
     a, b = socket.socketpair()
     body = b"\x00\x03top" + b"x" * 200
     a.sendall(b"\x30" + bytes([len(body) & 127 | 128, len(body) >> 7]) + body)

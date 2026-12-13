@@ -5,18 +5,22 @@ Where things stand, to resume from. Update this file at the end of a session. De
 ## Panels
 | Panel | Build | Notes |
 |---|---|---|
-| A | `main` 2026-12-12: server stats from the hub (hub 0.2.0); graph history from the hub is next (flash after hub 0.3.0 is on Unraid) | `p4-ota` default target |
-| B (test panel) | `main` 2026-12-12: server stats from the hub (hub 0.2.0); graph history from the hub is next (flash after hub 0.3.0 is on Unraid) | records the timelapse (`TIMELAPSE_MAC`); on Wi-Fi now, logs on its card |
-| D | `main` 2026-12-12: server stats from the hub (hub 0.2.0); graph history from the hub is next (flash after hub 0.3.0 is on Unraid) | added 2026-10-25 (USB flash on COM12, factory demo's NVS erased first); first-boot defaults |
+| A | `main` 2026-12-12 (3d9ae3d): stats, graph history and the printer from the hub (hub 0.4.0) | `p4-ota` default target |
+| B (test panel) | `main` 2026-12-12 (3d9ae3d): stats, graph history and the printer from the hub (hub 0.4.0) | records the timelapse (`TIMELAPSE_MAC`); on Wi-Fi now, logs on its card |
+| D | `main` 2026-12-12 (3d9ae3d): stats, graph history and the printer from the hub (hub 0.4.0) | added 2026-10-25 (USB flash on COM12, factory demo's NVS erased first); first-boot defaults |
 
 Panel C was faulty and returned. IPs and MACs: comments in `ota.ini` (git-ignored). Flash any panel by IP: `pio run -e p4-ota -t upload --upload-port <ip>`. Location (radar ZIP) and settings are per panel.
 
-## New: the hub, step 4: the printer (2026-12-12; hub 0.4.0 written, not released or flashed yet)
+## New: the hub restreams the printer's camera (2026-12-12; hub 0.5.0 written, not released or flashed yet)
+- The printer serves only two camera streams: with three panels on the Printer app, one got no camera (A's log: `camera connect failed`; a third connection from the PC timed out too). The hub now keeps one stream while any panel watches and long-polls the newest frame to each (`/api/v1/printer/camera`); panels fetch over plain HTTP, no TLS. Tested from a local hub against the real printer: 14 frames in 15 s, ~46 KB each.
+- Next: release 0.5.0, update the container, flash B, check all three show the camera, then A and D.
+
+## New: the hub, step 4: the printer (2026-12-12; hub 0.4.0 on Unraid, all panels on it)
 - The hub keeps one MQTT connection to the printer (`[printer]` in hub.toml: host, serial, code; certificate pinned on first use) and serves its status in `/api/v1/stats`, its nozzle/bed graph history like the server series, and the print log (`prints` table, `?prints=1`). A `prints.csv` next to hub.toml is imported once into an empty log (the panels' old card file).
 - Panels: no MQTT (PubSubClient removed); the printer arrives with the stats every 2 s. The camera and B's timelapse stay direct. No graph records on the panel any more: the tiers, the card history file and `uiSample` are gone (`setLive` keeps the detail's "Now"). Internal RAM use 71.1% -> 70.2% at build.
 - Cleanup: the 18 unused PC/NAS/Unraid/Pi-hole/router defines removed from config.h (backup in the session scratchpad); `PRINTER_SN` stays until it's copied into hub.toml.
 - Tested: hub self-test; a local hub against the real printer (state, temps, history); firmware build; preview.
-- Next: the user adds `[printer]` to hub.toml (and optionally a panel's prints.csv), release 0.4.0, update the container, flash B, then A and D.
+- Done: `[printer]` in hub.toml, 0.4.0 on Unraid (all 8 sources up), all panels flashed. B's boot: lowest internal RAM 132 KB (59 KB with the panel's own MQTT). The print log starts empty (D's one-line prints.csv not imported). Timelapse off: the user cleared `TIMELAPSE_MAC` (it named neither B nor D).
 
 ## New: the hub, steps 2 and 3: server stats and graph history (2026-12-12)
 - Hub 0.2.0 (on Unraid, all panels on it): the hub polls the PC (LibreHardwareMonitor), the NAS (Glances, the Unraid API) and Docker; panels read `/api/v1/stats`. The PC/NAS addresses, sensor IDs and the Unraid key moved into `hub.toml`.

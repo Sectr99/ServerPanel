@@ -696,7 +696,8 @@ void loop() {
     histNew = true;
   }
   bool posterNew = servicesPump();  // a Jellyfin poster arrived (Home shows the first stream's too)
-  // The camera, the radar and Spotify each need a TLS connection (~35 KB of internal RAM); three at once ran the RAM out and wedged the link to the Wi-Fi co-processor until a reboot. So they take
+  // The radar and Spotify each need a TLS connection (~35 KB of internal RAM), and the camera's frames (from the hub
+  // now, plain HTTP) stream ~60 KB/s into the same internal-RAM receive buffers; three at once ran the RAM out and wedged the link to the Wi-Fi co-processor until a reboot. So they take
   // turns: opening one stops the others at once (no 30 s linger), and it only connects once they have closed.
   const bool idle = !asleep && !(sdUploadMs && now - sdUploadMs < 10000);  // and none mid-upload to the card
   const bool camOn = uiCamWanted() && idle, radarOn = uiRadarWanted() && idle, spotOn = uiSpotifyWanted() && idle;

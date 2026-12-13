@@ -50,8 +50,8 @@ Display | Night | a page per app (the tab it opens on, its options, its sources)
 | Source | Protocol | Cadence | Task | Notes |
 |---|---|---|---|---|
 | Server stats (the hub: PC, NAS, Unraid, Docker) | hub `GET /api/v1/stats`, plain HTTP, Bearer token, keep-alive | 2 s | fetch (core 0, prio 1) | the hub polls LibreHardwareMonitor (5 sensors, 2 s), Glances (quicklook + network 2 s, sensors + GPU 6 s, containers 10 s) and the Unraid API (30 s); a source marked not `up` leaves the panel's last values, which its age checks blank |
-| Printer P1S | the hub (`/api/v1/stats`, `printer`; the hub keeps one MQTT connection) | 2 s with the stats | fetch (prio 1) | the camera: TLS 6000 from the panel |
-| Printer camera | TLS 6000, 80-byte login, 16-byte header + JPEG | ~1 fps 1280x720 | printer-cam (prio 1) | only while printer page/full camera shows; decoded at 1/2 on core 0 |
+| Printer P1S | the hub (`/api/v1/stats`, `printer`; the hub keeps one MQTT connection) | 2 s with the stats | fetch (prio 1) | |
+| Printer camera | the hub (`/api/v1/printer/camera`, long poll; the hub keeps the printer's TLS 6000 stream, which allows only two clients) | ~1 fps 1280x720 | printer-cam (idle prio) | only while printer page/full camera shows; decoded at 1/2 on core 0 |
 | Radar map | Esri World Dark Gray tiles (Base jpg + Reference png), HTTPS | once per place+zoom, kept | radar (idle prio) | CARTO now needs an API key (watermark) |
 | Radar frames | NOAA MRMS `conus_bref_qcd` WMS GetMap PNG, HTTPS, `TIME=` | 10 frames x 6 min, every 5 min | radar | CONUS only |
 | Weather | api.weather.gov `/points`, station obs, forecast, `/alerts/active?point=` | obs+forecast 10 min, alerts 2 min | radar | needs User-Agent; °F/mph |
@@ -64,7 +64,7 @@ Display | Night | a page per app (the tab it opens on, its options, its sources)
 All panels poll on even wall-clock seconds and redraw on the second, so side-by-side panels match.
 
 ## Architecture
-- `loop()` (core 1): touch every 20 ms; copies `shared` + printer state; samples history once a second; redraws only on change (new data round, camera/radar frame, minute, touch) within a ~1/s budget, plus a follow-up redraw 200 ms after a tap; OTA; sleep/backlight/night.
+- `loop()` (core 1): touch every 20 ms; copies `shared`; redraws only on change (new data round, camera/radar frame, minute, touch) within a ~1/s budget, plus a follow-up redraw 200 ms after a tap; OTA; sleep/backlight/night.
 - Image work stays in ui.cpp (platform-free, so the preview runs it): camera half-size decode `uiCamDecode`, radar `uiRadarLayer`/`uiRadarCompose`. Tasks decode on core 0 and hand finished sprites over under a mutex; `loop()` only try-locks (never waits).
 - Hand-over pattern for a new background source: own task + lock-protected slot + `xxxPump()` called from `loop()` that calls a `ui*` setter and returns "redraw?".
 

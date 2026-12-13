@@ -24,13 +24,14 @@ cpu_temp_label = "CPU"               # Glances sensor label; falls back to the f
 unraid = "http://192.168.1.99"
 unraid_key = ""                      # Unraid: Settings > Management Access > API Keys
 
-# Bambu P1 printer: its LAN MQTT broker (TLS 8883). Empty host = off. The panels still use their own PRINTER_IP and
-# PRINTER_CODE for the camera.
+# Bambu P1 printer: its LAN MQTT broker (TLS 8883) and camera (TLS 6000, restreamed to the panels: the printer serves
+# only two camera streams). Empty host = off.
 [printer]
 host = "192.168.1.19"
 serial = ""        # Settings > Device on the printer
 code = ""          # LAN access code: Settings > WLAN/Network
 # cert = ""        # pinned on first connect, like the router's
+# camera_cert = "" # the camera port's, pinned the same way
 
 # Netgear router (SOAP over HTTPS). Empty host = off.
 [router]

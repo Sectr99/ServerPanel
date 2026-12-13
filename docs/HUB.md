@@ -3,7 +3,7 @@
 A small Docker container on the Unraid host that polls the homelab's sources once, keeps their history, and serves
 the panels everything they draw over plain HTTP with one token. Step 1 moved the Network app (router + Pi-holes) onto
 it, step 2 the Server Stats pages (PC, NAS, Unraid, Docker), step 3 the printer's status (hub 0.4.0); later steps may
-move the radar, Spotify and Jellyfin the same way. The printer's camera stays a direct connection from the panels.
+move the radar, Spotify and Jellyfin the same way. Hub 0.5.0 restreams the printer's camera too.
 
 ## Why
 
@@ -197,6 +197,14 @@ false); a `since` that doesn't line up, or is more than a window old, gets the w
 The hub records every series every 2 s (`StatsHistory`): the last hour in memory for the 15 min to 1 h windows (lost
 when the hub restarts; they refill as it runs) and each minute's average and peak in the `stats_min` table (8 days) for
 6 h to 7 d. Panels ask for the history of the group on screen only, and poll every 10 s instead of 2 s while asleep.
+
+### `GET /api/v1/printer/camera?after=<frame>`
+
+Hub 0.5.0: the printer's camera (P1 LAN liveview, TLS 6000, certificate pinned on first use as `camera_cert`). The
+printer serves only two camera streams at once, so the hub keeps one open while any panel has asked in the last 30 s
+and hands every panel the newest frame: a long poll that answers once there's a frame newer than `after` (`200`, a
+1280x720 JPEG, ~46 KB, `X-Frame: <its number>`), or `204` after 2 s with none (the stream starting, or stopped: frames
+over 5 s old aren't served). About 1 frame a second.
 
 ### `GET /api/v1/health`
 

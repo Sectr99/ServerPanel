@@ -1,11 +1,10 @@
-// The Bambu printer's camera (P1 "LAN liveview"): TLS on port 6000, an 80-byte login (user "bblp", the LAN access
-// code), then a stream of 16-byte headers (JPEG length in the first 3 bytes, little-endian) each followed by a
-// 1280x720 JPEG, about 1/s. It has a task of its own and only streams while the camera is on screen (or a timelapse
-// frame is due), so idle panels don't load the printer. The printer's status comes from the hub (main.cpp).
+// The Bambu printer's camera, restreamed by the hub (1280x720 JPEGs, about 1/s), and the timelapse. A task of its own
+// fetches frames only while the camera is on screen (or a timelapse frame is due). The printer's status comes from
+// the hub too (main.cpp).
 #include "printer.h"
 #include "config.h"
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
 #include "sdcard.h"
 #include <esp_mac.h>
 
@@ -50,18 +49,22 @@ void printerState(const Printer& cur) {
 }
 
 // ---------- camera ----------
-// Frames are decoded here, on core 0, so loop() only copies and scales the finished picture.
+// Frames come from the hub (/api/v1/printer/camera), which keeps the printer's one stream for every panel (the printer
+// serves only two at once). The task long-polls it for each newer frame over a kept plain-HTTP connection, and decodes
+// it here, on core 0, so loop() only copies and scales the finished picture.
 static constexpr size_t JPG_MAX = 256 * 1024;  // frames run 45-65 KB
 static LGFX_Sprite camPic;                      // the latest frame, decoded at half size; guarded by camLock
 static bool camFresh = false;
 static SemaphoreHandle_t camLock;
 static volatile uint32_t camWantMs = 0, camLastMs = 0;
-static volatile bool camOpen = false;  // the TLS connection is open (set by camTask only)
-static WiFiClientSecure cam;
+static volatile bool camOpen = false;  // fetching frames (set by camTask only)
+static WiFiClient camNet;
+static HTTPClient camHttp;
+static uint32_t camSeq = 0;  // the hub's number for the last frame we have
 
-static void camClose() { cam.stop(); camOpen = false; }
+static void camClose() { camNet.stop(); camOpen = false; }
 
-// A grabbed timelapse frame, written once the camera has closed (never while a stream comes in).
+// A grabbed timelapse frame, written once the camera has closed (never while frames come in).
 static uint8_t* snap = nullptr;
 static size_t snapLen = 0;
 static char snapSaving[112];
@@ -71,20 +74,39 @@ static void snapWrite() {
   snapLen = 0;
 }
 
-static bool readN(uint8_t* p, size_t n) {
-  uint32_t t = millis();
-  while (n) {
-    int r = cam.read(p, n);
-    if (r > 0) { p += r; n -= r; t = millis(); }
-    else if (!cam.connected() || millis() - t > 5000) return false;
-    else vTaskDelay(pdMS_TO_TICKS(5));
+// The next frame from the hub into jpg: its length, 0 if none came within the hub's 2 s wait, -1 on an error (the
+// HTTP code, negative for no connection, goes in code).
+static int fetchFrame(uint8_t* jpg, int& code) {
+  camHttp.setReuse(true);
+  camHttp.setConnectTimeout(800);
+  camHttp.setTimeout(4000);  // the hub holds the request up to 2 s for a new frame
+  if (!camHttp.begin(camNet, String(HUB_URL) + "/api/v1/printer/camera?after=" + camSeq)) return code = -1, -1;
+  camHttp.addHeader("Authorization", "Bearer " HUB_TOKEN);
+  static const char* hdrs[] = {"X-Frame"};
+  camHttp.collectHeaders(hdrs, 1);
+  code = camHttp.GET();
+  int n = code == 204 ? 0 : -1;
+  if (code == 200) {
+    const int len = camHttp.getSize();
+    WiFiClient* st = camHttp.getStreamPtr();
+    int got = 0;
+    for (uint32_t t = millis(); len > 4 && len <= int(JPG_MAX) && got < len && millis() - t < 4000;) {
+      const int r = st->read(jpg + got, len - got);
+      if (r > 0) { got += r; t = millis(); }
+      else if (!st->connected()) break;
+      else vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    if (len > 4 && got == len) n = len;
   }
-  return true;
+  if (code == 200 || code == 204) camSeq = camHttp.header("X-Frame").toInt();
+  if (n < 0) camNet.stop();  // a part-read body: don't reuse the connection
+  camHttp.end();
+  return n;
 }
 
 static void camTask(void*) {
   uint8_t* jpg = (uint8_t*)ps_malloc(JPG_MAX);
-  cam.setInsecure();
+  int lastCode = 200;
   for (;;) {
     if (lapse && !snap) snap = (uint8_t*)ps_malloc(JPG_MAX);
     const bool live = camWantMs && millis() - camWantMs < 30000;  // on screen
@@ -96,26 +118,18 @@ static void camTask(void*) {
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
-    if (!cam.connected()) {
-      if (!cam.connect(PRINTER_IP, 6000)) {
-        logOut.println("printer: camera connect failed (is LAN Only Liveview on?)");
-        vTaskDelay(pdMS_TO_TICKS(10000));
-        continue;
-      }
-      uint8_t login[80] = {0};
-      login[0] = 0x40; login[5] = 0x30;  // payload size 0x40, type 0x3000 (little-endian)
-      memcpy(login + 16, "bblp", 4);
-      memcpy(login + 48, PRINTER_CODE, std::min(strlen(PRINTER_CODE), size_t(32)));
-      cam.write(login, sizeof login);
-      camOpen = true;
-      logOut.printf("printer: camera streaming (RAM free %u KB, lowest %u KB)\n", ESP.getFreeHeap() / 1024,
-                    ESP.getMinFreeHeap() / 1024);
+    if (!camOpen) { camOpen = true; logOut.println("printer: camera on (from the hub)"); }
+    int code;
+    const int len = fetchFrame(jpg, code);
+    if (len < 0) {
+      if (code != lastCode) logOut.printf("printer: camera -> HTTP %d\n", code);
+      lastCode = code;
+      vTaskDelay(pdMS_TO_TICKS(2000));
+      continue;
     }
-    uint8_t hdr[16];
-    if (!readN(hdr, 16)) { camClose(); continue; }
-    size_t len = hdr[0] | hdr[1] << 8 | hdr[2] << 16;
-    if (len < 4 || len > JPG_MAX || !readN(jpg, len)) { camClose(); continue; }
-    if (jpg[0] != 0xFF || jpg[1] != 0xD8) continue;  // not a JPEG
+    if (lastCode != 200) logOut.println("printer: camera back");
+    lastCode = 200;
+    if (!len || jpg[0] != 0xFF || jpg[1] != 0xD8) continue;  // no new frame yet, or not a JPEG
     camLastMs = millis();
     if (grab) {  // a timelapse frame: kept as it came, written once the camera closes
       memcpy(snap, jpg, len);
@@ -124,10 +138,6 @@ static void camTask(void*) {
       snapWant = false;
       if (!live) { camClose(); snapWrite(); continue; }
     }
-    // Another frame already waiting means we're behind (frames queue up during a Wi-Fi hiccup, then arrive in a
-    // burst): skip this one and decode only the newest. Decoding a burst back to back starved the idle task on core
-    // 0 for 5 s and tripped the task watchdog.
-    if (cam.available() >= 16) continue;
     xSemaphoreTake(camLock, portMAX_DELAY);  // held while decoding; loop()'s pump only tries it, so it never waits
     if (uiCamDecode(camPic, jpg, len)) camFresh = true;
     xSemaphoreGive(camLock);
@@ -150,7 +160,7 @@ bool printerCamPump() {
 }
 
 void printerBegin() {
-  if (!*PRINTER_IP) return;
+  if (!*PRINTER_IP || !*HUB_URL) return;
   camLock = xSemaphoreCreateMutex();
   uint8_t m[6];  // the P4's own MAC (as esptool and ota.ini show it), not the Wi-Fi co-processor's
   esp_efuse_mac_get_default(m);

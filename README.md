@@ -11,7 +11,7 @@ A 7" touchscreen for my desk that shows what my homelab is doing: my PC, my Unra
 *Some of the screens, rendered on a PC from the same UI code the panel runs (sample data).*
 
 - **Server stats:** CPU and GPU load and temperatures for the PC, plus the NAS's CPU, GPU, network, array, each disk (spun-down disks stay asleep) and every Docker container. The graphs cover 15, 30 or 60 minutes, or 6 hours, 24 hours or 7 days (the long history is kept on the microSD card). Tap any gauge, disk or container for a full-screen graph.
-- **3D printer:** a Bambu P1S's progress, temperatures and fans over its local MQTT (through the hub), with the chamber camera streaming at about 1 frame a second, temperature graphs, a print history and timelapses. It needs no cloud account, and can wake the panel when a print finishes.
+- **3D printer:** a Bambu P1S's progress, temperatures and fans over its local MQTT, with the chamber camera streaming (both through the hub) at about 1 frame a second, temperature graphs, a print history and timelapses. It needs no cloud account, and can wake the panel when a print finishes.
 - **Weather radar:** the past hour of NOAA radar looped over a dark map, with current conditions, the forecast and NWS alerts. Pick the place by typing a US ZIP code on the panel.
 - **Spotify:** what's playing on any of your devices, with album art, playback controls, seeking, volume, your library, and switching between devices.
 - **Jellyfin:** who's watching what, on which device, direct play or transcoding, with progress; the newest additions as posters; the library's size.
@@ -52,7 +52,7 @@ C++ on the Arduino framework (on ESP-IDF), built with PlatformIO. Drawing uses [
 |---|---|
 | `src/main.cpp` | Hardware and network: display and touch drivers, a background task that polls the PC and NAS, settings saved in flash, night mode, Wi-Fi updates |
 | `src/ui.cpp` | Every screen and all navigation. It has no hardware code, so it also builds on a PC |
-| `src/printer.cpp` | The printer's camera stream and timelapse |
+| `src/printer.cpp` | The printer's camera (from the hub) and timelapse |
 | `src/radar.cpp` | Map tiles, radar frames and weather downloads |
 | `src/spotify.cpp` | The Spotify Web API client |
 | `src/services.cpp` | Jellyfin and hub clients for the Jellyfin and Network apps |
@@ -66,7 +66,7 @@ Each network client runs in its own FreeRTOS task, and the display redraws once 
 Data sources:
 - PC: [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)'s web server
 - NAS: [Glances](https://github.com/nicolargo/glances) for CPU, GPU, network and containers; the Unraid API for the array and disks
-- Printer: Bambu's LAN MQTT (TLS) and camera stream
+- Printer: Bambu's LAN MQTT (TLS) and camera stream, through the hub
 - Weather: NOAA MRMS radar, api.weather.gov, Esri map tiles
 - Spotify Web API
 - Jellyfin's API
@@ -75,7 +75,7 @@ Data sources:
 ## Problems solved along the way
 
 - **Internal RAM.** The chip has 32 MB of PSRAM but only about 768 KB of fast internal RAM. Each TLS connection (printer, camera, radar, Spotify) used about 35 KB of it, and with three open at once the link to the Wi-Fi chip locked up until a reboot. TLS memory now lives in PSRAM, so do the JSON parsers, and the camera, radar and Spotify take turns connecting.
-- **The watchdog.** The chip reboots if a task blocks the processor for 5 seconds. Slow network reads and image decoding tripped it, the radar's map labels worst of all. The fixes were short timeouts, idle priority for the image tasks, building the map layers once instead of every frame, and a camera that skips stale frames. Crashes save a core dump to flash, so they can be traced afterward.
+- **The watchdog.** The chip reboots if a task blocks the processor for 5 seconds. Slow network reads and image decoding tripped it, the radar's map labels worst of all. The fixes were short timeouts, idle priority for the image tasks, building the map layers once instead of every frame, and a camera that only ever gets the newest frame. Crashes save a core dump to flash, so they can be traced afterward.
 - **Flash writes glitch the display.** Writing flash stalls the PSRAM the screen draws from, so Wi-Fi doesn't save to flash and settings save 3 seconds after the last change.
 - **Touch.** The touch panel is mounted upside down relative to the display, and the touch chip drops out mid-press, so a gesture only ends after 80 ms without touch.
 - **The SD card shares a bus with Wi-Fi.** Writing to the card during big downloads locked up the Wi-Fi link, so uploads arrive in 1 MB pieces that get written between transfers.
