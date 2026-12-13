@@ -117,6 +117,13 @@ int uiGraphSlotMs();
 // Graph history to and from the card (main.cpp does the file): a malloc'd buffer (nullptr before the clock is set),
 // and back. Load once the clock is set; it fills the time since the save with empty points.
 uint8_t* uiHistorySave(size_t& len);
+// Server Stats history from the hub (main.cpp fetches it with the stats): the group the screen draws (0 PC, 1 NAS,
+// 2 disks, 3 Docker; -1 none) and the graph window as the hub names it ("15m" ... "7d").
+int uiStatsGroup();
+const char* uiStatsWindow();
+// One series' new points, oldest first, each with its slot's peak (NaN = none); full = the whole window (replaces what
+// the series had). key: "cpu", "rx_bps", "disk1/temp", "jellyfin/mem_mb"...; from then on it ignores local readings.
+void uiHistFeed(int group, const char* key, const float* avg, const float* peak, int n, bool full);
 bool uiHistoryLoad(const uint8_t* buf, size_t len, long minute);
 // Settings adjustable on the panel (gear icon), saved to flash by main.cpp. First-boot defaults: config.h.
 struct Settings {

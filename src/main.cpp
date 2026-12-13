@@ -54,15 +54,61 @@ static void upText(char* out, size_t n, long up) {
     }
 }
 
+// The graph history the screen needs comes with the stats: loop() says which group and window (statsGroup,
+// statsWin), the fetch task asks for what's new since the last reply's end, and hands the points to loop() in histFeed
+// (one at a time: no new history is asked for until loop() has taken the last).
+static volatile int statsGroup = -1;
+static const char* volatile statsWin = "15m";
+static volatile bool statsFast = true;  // false while the screen sleeps: poll every 10 s instead of 2 s
+constexpr int FEED_MAX = 2 * MAX_CTR;
+struct HistFeed {
+  int group, n, count; bool full; const char* win;
+  char key[FEED_MAX][40]; float avg[FEED_MAX][HIST_N], peak[FEED_MAX][HIST_N];
+};
+static HistFeed* histFeed = nullptr;  // PSRAM
+static volatile bool feedReady = false;
+
+static void takeHistory(JsonObjectConst h, const char* win) {
+  HistFeed& f = *histFeed;
+  f.group = h["group"] == "pc" ? 0 : h["group"] == "nas" ? 1 : h["group"] == "disks" ? 2 : 3;
+  f.n = std::min<int>(h["n"] | 0, HIST_N);
+  f.full = h["full"] | true;
+  f.win = win;
+  f.count = 0;
+  for (JsonPairConst kv : h["series"].as<JsonObjectConst>()) {
+    if (f.count >= FEED_MAX) break;
+    strlcpy(f.key[f.count], kv.key().c_str(), sizeof f.key[0]);
+    JsonArrayConst a = kv.value()["avg"], m = kv.value()["max"];
+    for (int i = 0; i < f.n; i++) {
+      f.avg[f.count][i] = a[i].isNull() ? NAN : a[i].as<float>();
+      f.peak[f.count][i] = m[i].isNull() ? NAN : m[i].as<float>();
+    }
+    f.count++;
+  }
+  feedReady = true;
+}
+
 static void fetchStats(Data& d) {
   if (!*HUB_URL) return;
+  static int lastGroup = -1;
+  static const char* lastWin = "";
+  static double since = 0;  // the end of the history we have for (lastGroup, lastWin)
+  if (!histFeed) histFeed = (HistFeed*)ps_malloc(sizeof(HistFeed));
+  const int group = statsGroup;
+  const char* win = statsWin;
+  if (group != lastGroup || win != lastWin) since = 0;  // another graph: the whole window
+  lastGroup = group; lastWin = win;
+  String url = String(HUB_URL) + "/api/v1/stats";
+  const bool hist = group >= 0 && histFeed && !feedReady;
+  static const char* const GROUPS[] = {"pc", "nas", "disks", "docker"};
+  if (hist) url += String("?hist=") + GROUPS[group] + "&window=" + win + "&since=" + String(since, 1);
   int code = -1;
   for (int attempt = 0; attempt < 2; attempt++) {
     const bool reused = statsNet.connected();
     statsHttp.setConnectTimeout(800);
     statsHttp.setTimeout(2000);
     statsHttp.setReuse(true);
-    if (!statsHttp.begin(statsNet, String(HUB_URL) + "/api/v1/stats")) return;
+    if (!statsHttp.begin(statsNet, url)) return;
     statsHttp.addHeader("Authorization", "Bearer " HUB_TOKEN);
     code = statsHttp.GET();
     if (code > 0 || !reused) break;
@@ -72,11 +118,13 @@ static void fetchStats(Data& d) {
   JsonDocument doc(&psram);
   const bool ok = code == 200 && !deserializeJson(doc, statsHttp.getString());
   statsHttp.end();
-  if (!ok) {
-    static int lastCode = 0;  // log a change, not every 2 s while the hub is away
-    if (code != lastCode) logOut.printf("hub: stats -> HTTP %d\n", code);
-    lastCode = code;
-    return;
+  static bool wasOk = true;  // log the changes, not every 2 s while the hub is away
+  if (ok != wasOk) ok ? logOut.println("hub: stats back") : logOut.printf("hub: stats -> HTTP %d\n", code);
+  wasOk = ok;
+  if (!ok) return;
+  if (hist && doc["hist"]["end"].is<double>()) {
+    takeHistory(doc["hist"], win);
+    since = doc["hist"]["end"].as<double>();
   }
   const uint32_t now = millis();
   JsonObjectConst pc = doc["pc"], nas = doc["nas"], un = doc["unraid"], dk = doc["docker"];
@@ -136,8 +184,10 @@ static void fetchTask(void*) {
     // Once NTP has synced, poll on even wall-clock seconds so side-by-side panels show the same sample.
     struct timeval tv;
     gettimeofday(&tv, nullptr);
-    int32_t wait = tv.tv_sec > 1700000000 ? int32_t(2000 - (tv.tv_sec % 2) * 1000 - tv.tv_usec / 1000)
-                                          : 2000 - int32_t(millis() - t0);
+    // 10 s while nothing on screen shows the stats (the graphs' history is on the hub now).
+    const int32_t period = statsFast ? 2000 : 10000;
+    int32_t wait = tv.tv_sec > 1700000000 ? int32_t(period - (tv.tv_sec % (period / 1000)) * 1000 - tv.tv_usec / 1000)
+                                          : period - int32_t(millis() - t0);
     vTaskDelay(pdMS_TO_TICKS(wait > 100 ? wait : 100));
   }
 }
@@ -632,6 +682,17 @@ void loop() {
   bool tick = sec > 1700000000 ? sec != lastSec : now - lastTick >= 1000;
   servicesWant(uiJellyfinWanted(), uiNetworkWanted(), uiNetDevicesWanted(), asleep ? -1 : uiNetSpeedWin(),
                asleep ? -1 : uiNetQueryWin());
+  static bool histNew = false;  // new graph history: redraw
+  statsGroup = asleep ? -1 : uiStatsGroup();
+  statsWin = uiStatsWindow();
+  statsFast = !asleep;
+  if (feedReady) {  // graph history from the hub (fetch task): only if it's still the window on screen
+    const HistFeed& f = *histFeed;
+    if (!strcmp(f.win, uiStatsWindow()))
+      for (int i = 0; i < f.count; i++) uiHistFeed(f.group, f.key[i], f.avg[i], f.peak[i], f.n, f.full);
+    feedReady = false;
+    histNew = true;
+  }
   bool posterNew = servicesPump();  // a Jellyfin poster arrived (Home shows the first stream's too)
   // The camera, the radar and Spotify each need a TLS connection (~35 KB of internal RAM) on top of the printer's MQTT
   // one; three at once ran the RAM out and wedged the link to the Wi-Fi co-processor until a reboot. So they take
@@ -661,8 +722,8 @@ void loop() {
   static bool pending = true;
   uint32_t fetched = fetchGen, reported = printerLastMs();
   time_t minute = sec / 60;
-  pending |= camNew || radarNew || spotNew || fetched != seenFetch || minute != seenMin || (reported != seenPrinter && uiCamWanted());
-  seenFetch = fetched; seenPrinter = reported; seenMin = minute;
+  pending |= histNew || camNew || radarNew || spotNew || fetched != seenFetch || minute != seenMin || (reported != seenPrinter && uiCamWanted());
+  seenFetch = fetched; seenPrinter = reported; seenMin = minute; histNew = false;
   if (tap) followAt = now + 200;  // a tapped key is highlighted until the next frame: draw again to clear it
   bool follow = followAt && int32_t(now - followAt) >= 0;
   // The Speed tab's chart scrolls smoothly: 5 frames a second while it shows (it moves ~3 px a second). A frame takes

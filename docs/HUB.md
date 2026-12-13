@@ -85,6 +85,7 @@ Not in step 1: Jellyfin (it shares `services.cpp` but stays direct until step 4)
 | `speed_min` | 1-minute averages and peaks | 90 days |
 | `pihole_10m` | 10-minute totals (queries, blocked) from each Pi-hole's `/api/history` | 90 days |
 | `pihole_min` | 1-minute totals per Pi-hole, counted from `/api/queries` for the minute just ended (`recordsFiltered`, and the blocked statuses in the list), picked by the Pi-hole's own clock (its `Date` header: Unraid's was 292 s off) and filed under the hub's minute | 48 h |
+| `stats_min` | Each Server Stats series' per-minute average and peak (`grp`, `key`: `pc`/`cpu`, `docker`/`jellyfin/cpu`...), for the 6 h to 7 d graph windows | 8 days |
 
 About 35,000 rows a day at 5 s: a few MB. Pruning runs hourly. Pi-hole keeps only 24 h itself; the hub's own table is
 what makes a 7-day query graph possible later.
@@ -174,8 +175,18 @@ the last ones it got. `null` = unknown (a spun-down disk's temperature, no GPU).
                                                      "cpu": 0.01, "mem_mb": 155.9}]}}
 ```
 
-The graphs' history stays on the panels in this step (recorded from these readings, saved to their cards); serving
-it from the hub, so graphs open full, is the next step.
+**Graph history** (hub 0.3.0): `?hist=pc|nas|disks|docker&window=15m|30m|1h|6h|24h|7d&since=<end>` adds that group's
+series to the reply as `"hist"`: `{"group", "end", "slot_s", "n", "full", "series": {"cpu": {"avg": [...], "max":
+[...]}}}`, 360 slots lined up with the clock (2.5 s, 5 s, 10 s, 1 min, 4 min, 28 min), oldest first, a slot covering
+`[t, t + slot)`, `null` = no reading. `max` is the slot's highest reading: the long windows draw it as a band over the
+average, so spikes don't vanish. With `since` = the `end` a panel already has, only the newer slots come (`full`:
+false); a `since` that doesn't line up, or is more than a window old, gets the whole window. Keys: `cpu`, `cpu_t`,
+`gpu`, `gpu_t`, `ram` (and `rx_bps`, `tx_bps` for the NAS); `<disk>/temp`, `<disk>/pct`; `<container>/cpu`,
+`<container>/mem_mb`. Full windows run 20-75 KB (Docker the largest); an update is a few KB.
+
+The hub records every series every 2 s (`StatsHistory`): the last hour in memory for the 15 min to 1 h windows (lost
+when the hub restarts; they refill as it runs) and each minute's average and peak in the `stats_min` table (8 days) for
+6 h to 7 d. Panels ask for the history of the group on screen only, and poll every 10 s instead of 2 s while asleep.
 
 ### `GET /api/v1/health`
 

@@ -171,11 +171,22 @@ struct Hist {
   float v[HIST_N]; int head = 0, count = 0;
   double sum = 0; int n = 0;
   Tiers* tiers = nullptr;  // 6 h / 24 h / 7 d; made on the first reading (4+ KB, so the heap puts it in PSRAM)
+  // Fed by the hub (uiHistFeed): the ring holds the current window's points as the hub made them, with each slot's
+  // peak alongside; local readings are ignored from then on.
+  bool fed = false;
+  float* peak = nullptr;
+  float live = NAN;  // the latest reading (a fed series' newest point can be 28 minutes old)
   void add(float x);
-  void commit() { push(n ? float(sum / n) : NAN); sum = 0; n = 0; }
+  void commit() { if (fed) return; push(n ? float(sum / n) : NAN); sum = 0; n = 0; }
+  float peakAt(int i) const { return peak[(head - count + i + HIST_N) % HIST_N]; }
+  bool peaks() const;  // a long window with peaks to show
   void push(float x) { v[head] = x; head = (head + 1) % HIST_N; if (count < HIST_N) count++; }
   float at(int i) const { return v[(head - count + i + HIST_N) % HIST_N]; }  // 0 = oldest
-  float max() const { float m = 0; for (int i = 0; i < count; i++) if (at(i) > m) m = at(i); return m; }
+  float max() const {
+    float m = 0;
+    for (int i = 0; i < count; i++) m = fmaxf(m, peaks() && !isnan(peakAt(i)) ? peakAt(i) : at(i));
+    return m;
+  }
   void clearShort() { head = count = 0; sum = 0; n = 0; }
   void minute(long prev, long now);
 };
@@ -183,7 +194,10 @@ struct Hist {
 // (a 4-minute point closes when the minute count passes a multiple of 4), so they carry on across a reboot.
 static constexpr int TIER_MIN[3] = {1, 4, 28};
 struct Tiers { Hist t[3]; double ms = 0; int mn = 0; double ts[3] = {}; int tn[3] = {}; };
+bool Hist::peaks() const { return peak && settings.graphMin > 60; }
 void Hist::add(float x) {
+  live = x;
+  if (fed) return;
   if (!tiers) tiers = new Tiers();
   if (isnan(x)) return;
   sum += x; n++;
@@ -271,7 +285,7 @@ static void clearHistory() { forEachHist([](Hist& h) { h.clearShort(); }); }
 static const Hist& shown(const Hist& h) {
   static Hist none;  // a series with no readings yet
   const int k = settings.graphMin == GRAPH_6H ? 0 : settings.graphMin == GRAPH_24H ? 1 : settings.graphMin == GRAPH_7D ? 2 : -1;
-  return k < 0 ? h : h.tiers ? h.tiers->t[k] : none;
+  return k < 0 || h.fed ? h : h.tiers ? h.tiers->t[k] : none;
 }
 static int shortMin() { return std::min(graphMinutes(settings.graphMin), 60); }  // the short ring's window
 int uiGraphSlotMs() { return shortMin() * 60000 / HIST_N; }
@@ -288,11 +302,11 @@ static const char* windowText(char* buf, size_t n, const char* fmt) {
 }
 
 // ---------- history on the card (main.cpp reads and writes the file) ----------
-// Every series' short ring and long tiers, and the disk and container names they belong to. ~450 KB.
+// The printer's temperatures (short ring and long tiers): the server series' history comes from the hub. ~12 KB.
 struct HistHeader { uint32_t magic, version; int32_t minute; uint8_t graphMin, pad[3]; };
-static constexpr uint32_t HIST_MAGIC = 0x54534948, HIST_VERSION = 1;  // "HIST"
+static constexpr uint32_t HIST_MAGIC = 0x54534948, HIST_VERSION = 2;  // "HIST"; 2: the printer's series only
 static constexpr size_t RING_BYTES = 8 + HIST_N * 4, SERIES_BYTES = RING_BYTES * 4,
-                        HIST_FILE = sizeof(HistHeader) + 14 * SERIES_BYTES + 2 * MAX_CTR * (28 + 2 * SERIES_BYTES);
+                        HIST_FILE = sizeof(HistHeader) + 2 * SERIES_BYTES;
 
 static uint8_t* putRing(uint8_t* p, const Hist* r) {
   const int32_t hc[2] = {r ? r->head : 0, r ? r->count : 0};
@@ -333,12 +347,7 @@ uint8_t* uiHistorySave(size_t& len) {
   const HistHeader hd = {HIST_MAGIC, HIST_VERSION, int32_t(sampleMinute), settings.graphMin, {}};
   memcpy(buf, &hd, sizeof hd);
   uint8_t* p = buf + sizeof hd;
-  for (Hist* h : {ALL_HIST}) p = putSeries(p, *h);
-  for (Named* pool : {diskH, ctrH})
-    for (int i = 0; i < MAX_CTR; i++) {
-      memcpy(p, pool[i].name, 28);
-      p = putSeries(putSeries(p + 28, pool[i].a), pool[i].b);
-    }
+  for (Hist* h : {&hPrNoz, &hPrBed}) p = putSeries(p, *h);
   len = HIST_FILE;
   return buf;
 }
@@ -350,13 +359,7 @@ bool uiHistoryLoad(const uint8_t* buf, size_t len, long minute) {
   if (hd.magic != HIST_MAGIC || hd.version != HIST_VERSION || hd.minute > minute) return false;
   const bool sameShort = hd.graphMin == settings.graphMin || (hd.graphMin > 60 && settings.graphMin > 60);
   const uint8_t* p = buf + sizeof hd;
-  for (Hist* h : {ALL_HIST}) p = getSeries(p, *h, sameShort);
-  for (Named* pool : {diskH, ctrH})
-    for (int i = 0; i < MAX_CTR; i++) {
-      memcpy(pool[i].name, p, 28);
-      pool[i].name[27] = 0;
-      p = getSeries(getSeries(p + 28, pool[i].a, sameShort), pool[i].b, sameShort);
-    }
+  for (Hist* h : {&hPrNoz, &hPrBed}) p = getSeries(p, *h, sameShort);
   // The gap since the save: empty points in the long tiers, and in the short ring if it was kept.
   static long from, to, gapSlots;
   from = hd.minute;
@@ -573,6 +576,7 @@ static std::pair<float, float> fitRange(const Hist& a, float lo, float hi) {
   float mn = NAN, mx = NAN;
   for (int i = 0; i < a.count; i++)
     if (!isnan(a.at(i))) { mn = isnan(mn) ? a.at(i) : fminf(mn, a.at(i)); mx = isnan(mx) ? a.at(i) : fmaxf(mx, a.at(i)); }
+  for (int i = 0; a.peaks() && i < a.count; i++) if (!isnan(a.peakAt(i))) mx = isnan(mx) ? a.peakAt(i) : fmaxf(mx, a.peakAt(i));
   if (isnan(mn)) return {lo, hi};
   float pad = fmaxf((mx - mn) * 0.1f, 1), b0 = mn - pad, b1 = mx + pad, span = (hi - lo) / 5;
   if (b1 - b0 < span) { float c = (b0 + b1) / 2; b0 = c - span / 2; b1 = c + span / 2; }
@@ -621,6 +625,13 @@ static std::pair<float, float> chart(int x, int y, int w, int h, const Hist& a, 
         const float f = 1 - float(yy - y) / h;
         spr.drawPixel(gx, yy, dither(mix(top, bot, f), gx, yy));
       }
+  }
+  // The long windows' peaks: a faint band from the average up to the slot's highest reading, so spikes still show.
+  for (int i = 0; a.peaks() && i < a.count; i++) {
+    const float pk = a.peakAt(i);
+    if (isnan(sm[i]) || isnan(pk) || pk <= sm[i]) continue;
+    const int y0 = py(pk), y1 = py(sm[i]);
+    if (y1 > y0) spr.fillRect(sx.xa(i), y0, std::max(1, sx.xb(i) - sx.xa(i)), y1 - y0, mix(col, under, 0.32f));
   }
   for (int i = 1; i < a.count; i++)
     if (!isnan(sm[i - 1]) && !isnan(sm[i])) spr.drawWideLine(sx.xc(i - 1), py(sm[i - 1]), sx.xc(i), py(sm[i]), 1.0f, col);
@@ -1716,10 +1727,12 @@ static void detailSeries(const Series& s, int x, int y, int w, int h, bool big) 
     if (isnan(v)) continue;
     if (first < 0) first = i;
     mn = isnan(mn) ? v : fminf(mn, v);
-    mx = isnan(mx) ? v : fmaxf(mx, v);
+    const float top = hs.peaks() && !isnan(hs.peakAt(i)) ? hs.peakAt(i) : v;  // the highest reading, not the highest average
+    mx = isnan(mx) ? top : fmaxf(mx, top);
     sum += v; cnt++;
   }
-  for (int i = s.h->count - 1; i >= 0 && isnan(now); i--) now = s.h->at(i);  // the latest from the short ring
+  if (s.h->fed) now = s.h->live;
+  else for (int i = s.h->count - 1; i >= 0 && isnan(now); i--) now = s.h->at(i);  // the latest from the short ring
   char num[16], buf[48];
   const char* u;
   int cy;  // where the chart card starts
@@ -2190,6 +2203,52 @@ static void drawSettings(const Data& d, const Status& st, const tm* clock, const
 // ---------- Jellyfin and Network (services.cpp polls them) ----------
 static LGFX_Sprite jfPic[JF_STREAMS + JF_LATEST];
 static char jfPicId[JF_STREAMS + JF_LATEST][36];
+
+// ---------- Server Stats history from the hub ----------
+int uiStatsGroup() {
+  if (detail == DET_GAUGE) return detailGauge < 5 ? 0 : detailGauge < 10 ? 1 : -1;  // the rest: the printer's
+  if (detail == DET_DISK) return 2;
+  if (detail == DET_CTR) return 3;
+  if (detail != DET_NONE || home || app != FN_STATS) return -1;
+  return page == PAGE_PC ? 0 : page == PAGE_NAS ? 1 : page == PAGE_STORAGE ? 2 : page == PAGE_DOCKER ? 3 : -1;
+}
+const char* uiStatsWindow() {
+  switch (settings.graphMin) {
+    case GRAPH_6H: return "6h";
+    case GRAPH_24H: return "24h";
+    case GRAPH_7D: return "7d";
+    default: return settings.graphMin >= 60 ? "1h" : settings.graphMin >= 30 ? "30m" : "15m";
+  }
+}
+static Hist* fedHist(int group, const char* key) {
+  struct E { const char* k; Hist* h; };
+  static const E pc[] = {{"cpu", &hPcCpu}, {"cpu_t", &hPcCpuT}, {"gpu", &hPcGpu}, {"gpu_t", &hPcGpuT}, {"ram", &hPcRam}};
+  static const E nas[] = {{"cpu", &hNasCpu}, {"cpu_t", &hNasCpuT}, {"gpu", &hNasGpu}, {"gpu_t", &hNasGpuT},
+                          {"ram", &hNasRam}, {"rx_bps", &hRx}, {"tx_bps", &hTx}};
+  if (group == 0) { for (const E& e : pc) if (!strcmp(e.k, key)) return e.h; return nullptr; }
+  if (group == 1) { for (const E& e : nas) if (!strcmp(e.k, key)) return e.h; return nullptr; }
+  const char* slash = strrchr(key, '/');  // disks: "<name>/temp", "<name>/pct"; docker: "<name>/cpu", "<name>/mem_mb"
+  if (!slash || (group != 2 && group != 3)) return nullptr;
+  char name[28];
+  snprintf(name, std::min<size_t>(sizeof name, slash - key + 1), "%s", key);  // cut like Data's names
+  Named* nm = named(group == 2 ? diskH : ctrH, MAX_CTR, name, true);
+  return !nm ? nullptr : !strcmp(slash + 1, group == 2 ? "temp" : "cpu") ? &nm->a : &nm->b;
+}
+void uiHistFeed(int group, const char* key, const float* avg, const float* peak, int n, bool full) {
+  Hist* h = fedHist(group, key);
+  if (!h) return;
+  if (!h->peak) {  // one block for every fed series' peaks (100+ KB: PSRAM)
+    constexpr int CAP = 12 + 4 * MAX_CTR;
+    static float* pool = nullptr;
+    static int used = 0;
+    if (!pool) pool = new float[CAP * HIST_N];
+    if (used >= CAP) return;
+    h->peak = pool + HIST_N * used++;
+  }
+  if (full || !h->fed) h->clearShort();
+  h->fed = true;
+  for (int i = 0; i < n; i++) { h->peak[h->head] = peak[i]; h->push(avg[i]); }
+}
 
 bool uiJellyfinWanted() { return !home && app == FN_JELLYFIN; }
 bool uiNetworkWanted() { return !home && app == FN_NETWORK; }

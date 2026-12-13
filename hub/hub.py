@@ -7,10 +7,11 @@ Self-check:  python hub.py --selftest
 """
 import argparse, email.utils, hashlib, hmac, http.client, json, math, os, re, shutil, sqlite3, ssl, sys, threading, time, tomllib
 import urllib.error, urllib.parse, urllib.request
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 STARTED = time.time()
 STEP = 5          # s between router traffic readings (lined up with the clock)
 RATE_WINDOW = 15  # s: speeds are taken over at least this (the meter moves in whole MB above 10 GB)
@@ -57,6 +58,8 @@ class Store:
             self.db.execute("CREATE TABLE IF NOT EXISTS pihole_min (ts INTEGER, inst TEXT, total INTEGER, "
                             "blocked INTEGER, PRIMARY KEY (ts, inst))")
             self.db.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS stats_min (ts INTEGER, grp TEXT, key TEXT, avg REAL, max REAL, "
+                            "PRIMARY KEY (grp, ts, key))")
 
     def get(self, k):
         r = self.q("SELECT v FROM kv WHERE k = ?", (k,))
@@ -477,6 +480,96 @@ class Unraid(Poller):
         self.disks, self.size_kb, self.free_kb = disks, size, free
 
 
+# The Server Stats graph windows: 360 slots each (the panels' HIST_N), lined up with the clock.
+HIST_N = 360
+WINDOWS = {"15m": 2.5, "30m": 5, "1h": 10, "6h": 60, "24h": 240, "7d": 1680}
+
+
+class StatsHistory:
+    """Every server reading every 2 s: the last hour in memory (the 15 min to 1 h windows), and each minute's average
+    and peak in SQLite (6 h to 7 d), so a panel's graphs open full and the long ones can show the spikes an average
+    hides. Series are (group, key): ("pc", "cpu"), ("disks", "disk1/temp"), ("docker", "jellyfin/cpu")..."""
+    def __init__(self, hub, store):
+        self.hub, self.store, self.lock = hub, store, threading.Lock()
+        self.raw = {}               # (group, key) -> deque of (time, value), an hour of 2 s readings
+        self.minute, self.acc = None, {}  # the minute being collected: (group, key) -> [sum, count, max]
+
+    def readings(self):
+        h, out = self.hub, []
+        if h.pc and h.pc.up(10):
+            out += [("pc", k, v) for k, v in h.pc.v.items()]
+        if h.nas and h.nas.up(10):
+            out += [("nas", k, v) for k, v in h.nas.v.items()]
+        if h.unraid and h.unraid.up(70):
+            for d in h.unraid.disks:  # a spun-down disk's temperature is None: a gap
+                out += [("disks", d["name"] + "/temp", d["temp"]), ("disks", d["name"] + "/pct", d["pct"])]
+        if h.docker and h.docker.up(30):
+            for c in h.docker.list:
+                if c["status"] not in ("exited", "created"):
+                    out += [("docker", c["name"] + "/cpu", c["cpu"]), ("docker", c["name"] + "/mem_mb", c["mem_mb"])]
+        return [x for x in out if x[2] is not None]
+
+    def record(self, t, readings):
+        m = int(t // 60) * 60
+        with self.lock:
+            if self.minute is not None and m != self.minute and self.acc:  # a minute ended: its average and peak
+                rows = [(self.minute, g, k, s / n, mx) for (g, k), (s, n, mx) in self.acc.items()]
+                with self.store.lock, self.store.db:
+                    self.store.db.executemany("INSERT OR REPLACE INTO stats_min VALUES (?, ?, ?, ?, ?)", rows)
+                self.acc = {}
+            self.minute = m
+            for g, k, v in readings:
+                self.raw.setdefault((g, k), deque(maxlen=1800)).append((t, v))
+                a = self.acc.setdefault((g, k), [0.0, 0, v])
+                a[0], a[1], a[2] = a[0] + v, a[1] + 1, max(a[2], v)
+
+    def run(self):
+        n = 0
+        while True:
+            time.sleep(2 - time.time() % 2)
+            try:
+                self.record(time.time(), self.readings())
+                n += 1
+                if n % 1800 == 0:  # hourly
+                    self.store.q("DELETE FROM stats_min WHERE ts < ?", (time.time() - 8 * 86400,))
+            except Exception as e:
+                log(f"stats history: {e}")
+
+    def window(self, group, w, since, now):
+        """A group's series over window w, oldest slot first: {"end", "slot_s", "n", "full", "series": {key: {"avg":
+        [...], "max": [...]}}}, None = no reading. A slot covers [t, t + slot). since = the end a panel already has:
+        only the slots after it (full = false), unless it doesn't line up or is too old."""
+        slot = WINDOWS[w]
+        long = slot >= 60
+        end = math.floor((now - (5 if long else 0.5)) / slot) * slot  # the minute (or reading) just ended is in
+        steps = (end - since) / slot if since else -1
+        full = not (0 <= steps <= HIST_N and steps == int(steps))
+        n = HIST_N if full else int(steps)
+        start = end - n * slot
+        acc = {}  # key -> per-slot [sum, count, max]
+        def add(key, i, v, mx, cnt=1):
+            a = acc.setdefault(key, [None] * n)
+            if a[i] is None:
+                a[i] = [0.0, 0, mx]
+            a[i][0] += v * cnt
+            a[i][1] += cnt
+            a[i][2] = max(a[i][2], mx)
+        if n and long:
+            for ts, key, avg, mx in self.store.q("SELECT ts, key, avg, max FROM stats_min WHERE grp = ? AND ts >= ? "
+                                                 "AND ts < ?", (group, start, end)):
+                add(key, int((ts - start) // slot), avg, mx)
+        elif n:
+            with self.lock:
+                series = [(k, list(d)) for (g, k), d in self.raw.items() if g == group]
+            for key, pts in series:
+                for t, v in pts:
+                    if start <= t < end:
+                        add(key, int((t - start) // slot), v, v)
+        out = {k: {"avg": [round(x[0] / x[1], 1) if x else None for x in a], "max": [round(x[2], 1) if x else None for x in a]}
+               for k, a in acc.items()}
+        return {"end": end, "slot_s": slot, "n": n, "full": full, "series": out}
+
+
 # ---------- what the panels ask for ----------
 class Hub:
     def __init__(self, cfg, store):
@@ -490,6 +583,7 @@ class Hub:
         self.nas = NAS(nas) if nas.get("glances") else None
         self.docker = Docker(nas) if nas.get("glances") else None
         self.unraid = Unraid(nas) if nas.get("unraid") and nas.get("unraid_key") else None
+        self.history = StatsHistory(self, store)
 
     def sources(self):
         return [s for s in (self.pc, self.nas, self.unraid, self.docker, self.router, *self.pis) if s]
@@ -498,6 +592,7 @@ class Hub:
         for s in self.sources():
             if s:
                 threading.Thread(target=s.run, daemon=True, name=s.name).start()
+        threading.Thread(target=self.history.run, daemon=True, name="stats history").start()
 
     def clients(self):
         """Pi-hole clients from every instance, merged by IP, most queries first."""
@@ -578,6 +673,7 @@ class Hub:
 def handler(hub, token):
     class H(BaseHTTPRequestHandler):
         server_version = f"serverpanel-hub/{VERSION}"
+        protocol_version = "HTTP/1.1"  # keep connections open: a new one every 2 s now and then failed on the panels
         timeout = 10  # drop a connection that stalls, so idle ones can't pile up threads
 
         def reply(self, code, obj):
@@ -602,7 +698,18 @@ def handler(hub, token):
             if not self.authed():
                 return
             if path == "/api/v1/stats":
-                return self.reply(200, hub.stats())
+                # ?hist=<group>&window=<w>&since=<end>: also that group's graph history (only what's new after since)
+                a = dict(p.partition("=")[::2] for p in query.split("&") if p)
+                out = hub.stats()
+                if a.get("hist"):
+                    try:
+                        if a["hist"] not in ("pc", "nas", "disks", "docker") or a.get("window", "15m") not in WINDOWS:
+                            raise ValueError
+                        since = float(a.get("since") or 0)
+                    except ValueError:
+                        return self.reply(400, {"error": "hist: pc, nas, disks or docker; window: " + ", ".join(WINDOWS)})
+                    out["hist"] = hub.history.window(a["hist"], a.get("window", "15m"), since, time.time()) | {"group": a["hist"]}
+                return self.reply(200, out)
             if path == "/api/v1/network":
                 return self.reply(200, hub.network())
             if path == "/api/v1/network/queries":
@@ -627,6 +734,7 @@ def handler(hub, token):
                 return self.reply(404, {"error": "not found"})
             try:
                 n = max(0, int(self.headers.get("Content-Length") or 0))
+                self.close_connection |= n > 1024  # the rest stays unread: don't reuse the connection
                 s = json.loads(self.rfile.read(min(n, 1024)) or b"{}").get("seconds")
                 if not isinstance(s, int) or not 0 <= s <= 86400:
                     raise ValueError
@@ -678,7 +786,24 @@ def selftest():
     r.pin = hashlib.sha256(b"cert B").hexdigest()       # cert = "..." in hub.toml accepts the new one
     r.check(b"cert B")
     assert num("12.5") == 12.5 and num(None) is None and num("x") is None and num(float("nan")) is None
-    st = Hub({}, s).stats()
+    hb = Hub({}, s)
+    h = hb.history
+    for i in range(1800):                               # an hour of readings every 2 s ending at 7200
+        t = 3600 + i * 2
+        h.record(t, [("pc", "cpu", 10.0 + (i % 30 == 0) * 80)])  # a spike every minute
+    h.record(7200, [])                                  # closes the last minute
+    w = h.window("pc", "15m", 0, 7200.6)
+    a = w["series"]["cpu"]
+    assert w["full"] and w["end"] == 7200 and w["n"] == 360 and len(a["avg"]) == 360 and a["avg"][-1] is not None, w["end"]
+    w2 = h.window("pc", "15m", 7200 - 5, 7200.6)        # since two slots ago: only the two new slots
+    assert not w2["full"] and w2["n"] == 2 and w2["series"]["cpu"]["avg"] == a["avg"][-2:], w2
+    assert h.window("pc", "15m", 7200, 7200.6)["n"] == 0  # nothing new
+    assert h.window("pc", "15m", 7201, 7200.6)["full"]  # doesn't line up: the whole window again
+    w = h.window("pc", "6h", 0, 7200 + 10)
+    a = w["series"]["cpu"]
+    assert w["end"] == 7200 and a["avg"][-1] == round((29 * 10 + 90) / 30, 1) and a["max"][-1] == 90, (a["avg"][-1], a["max"][-1])
+    assert a["avg"][-61] is None and a["avg"][-60] is not None   # the hour before has no readings
+    st = hb.stats()
     assert st["pc"] == {"up": False, "error": "Not set up"} and not st["docker"]["up"], st
     print("selftest ok")
 

@@ -44,7 +44,7 @@ Display | Night | a page per app (the tab it opens on, its options, its sources)
 - Type: JetBrains Mono (`tools/fonts/JetBrainsMono-VF.ttf`, borrowed family `mono` in mkfonts.py) for labels (`F_LABEL` 13 px, upper case, +2 px tracking, via `label()`), readings (`F_MONO`/`F_MONOM`/`F_MONOL`, `F_NUM` 72, `F_XL` 150 thin for Home's clock); Inter for names and body text. Icons: Material Symbols (`ICON_*`).
 - Grid: margin 16, status line 0-44 (`TOP`=52), dock 64 px at the bottom (`STATS_BOTTOM` = 522).
 - Components (ui.cpp): `statusBar` (dot + TITLE / SUB, state light, Wi-Fi bars, clock, sliders), `dock` (Home + tab pills), `card`, `meter` (LED segments), `led`, `label`, `heroCard`, `barCard`, `chart`, `segmented` (lit detent off-white), `toggle` (orange), `stepper`, `button`, `textFit`, `roundCorners`.
-- Graphs: 360 points per window (15/30/60 min), each point the mean of its slot's readings, display-only 9-point smoothing; gaps stay gaps.
+- Graphs: 360 points per window (15/30/60 min, 6 h / 24 h / 7 d), each point the mean of its slot's readings, display-only 9-point smoothing; gaps stay gaps. The server graphs' points come from the hub, which records around the clock, so they open full; the long windows add each slot's peak as a faint band above the line.
 
 ## Data sources
 | Source | Protocol | Cadence | Task | Notes |

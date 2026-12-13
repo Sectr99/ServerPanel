@@ -77,6 +77,20 @@ int main(int argc, char** argv) {
     d.nasRam = 15 + 0.5f * noise();
     uiSample(d, st, k % 5 == 4, 29000000L + k);  // each reading its own minute: ~30 h for the long windows
   }
+  {  // the hub's history for the PC's CPU and the NAS's network: averages with brief spikes above them, which the
+     // long windows show as peak bands (the other series stay recorded locally, as before the hub)
+    static float avg[HIST_N], peak[HIST_N];
+    auto feed = [&](int group, const char* key, float base, float swing, float spike, int every) {
+      for (int i = 0; i < HIST_N; i++) {
+        avg[i] = base + swing * (0.5f + 0.5f * sinf(i * 0.045f)) + base * 0.05f * noise();
+        peak[i] = avg[i] * 1.15f + (i % every == 7 ? spike * (0.6f + 0.4f * sinf(i * 1.7f)) : 0);
+      }
+      uiHistFeed(group, key, avg, peak, HIST_N, true);
+    };
+    feed(0, "cpu", 12, 18, 55, 23);
+    feed(1, "rx_bps", 30e6f, 60e6f, 600e6f, 31);
+    feed(1, "tx_bps", 8e6f, 12e6f, 90e6f, 41);
+  }
   d.pcCpu = 31; d.pcCpuT = 61; d.pcGpu = 94; d.pcGpuT = 68; d.pcRam = 47;
   d.nasCpu = 12; d.nasCpuT = 54; d.nasGpu = 38; d.nasGpuT = 51; d.nasRam = 15;
   if (sc == HOT) {  // every gauge kind past warn (amber) or crit (red)

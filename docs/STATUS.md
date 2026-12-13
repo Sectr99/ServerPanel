@@ -5,11 +5,16 @@ Where things stand, to resume from. Update this file at the end of a session. De
 ## Panels
 | Panel | Build | Notes |
 |---|---|---|
-| A | `ui-refresh` 2026-12-12 evening commit: settings pages, poster cache, radar loading, Network Speed tab and queries windows, Network app on the hub | `p4-ota` default target |
-| B (test panel) | `ui-refresh` 2026-12-12 evening commit: settings pages, poster cache, radar loading, Network Speed tab and queries windows, Network app on the hub | records the timelapse (`TIMELAPSE_MAC`); on Wi-Fi now, logs on its card |
-| D | `ui-refresh` 2026-12-12 evening commit: settings pages, poster cache, radar loading, Network Speed tab and queries windows, Network app on the hub | added 2026-10-25 (USB flash on COM12, factory demo's NVS erased first); first-boot defaults |
+| A | `main` 2026-12-12: server stats from the hub (hub 0.2.0); graph history from the hub is next (flash after hub 0.3.0 is on Unraid) | `p4-ota` default target |
+| B (test panel) | `main` 2026-12-12: server stats from the hub (hub 0.2.0); graph history from the hub is next (flash after hub 0.3.0 is on Unraid) | records the timelapse (`TIMELAPSE_MAC`); on Wi-Fi now, logs on its card |
+| D | `main` 2026-12-12: server stats from the hub (hub 0.2.0); graph history from the hub is next (flash after hub 0.3.0 is on Unraid) | added 2026-10-25 (USB flash on COM12, factory demo's NVS erased first); first-boot defaults |
 
 Panel C was faulty and returned. IPs and MACs: comments in `ota.ini` (git-ignored). Flash any panel by IP: `pio run -e p4-ota -t upload --upload-port <ip>`. Location (radar ZIP) and settings are per panel.
+
+## New: the hub, steps 2 and 3: server stats and graph history (2026-12-12)
+- Hub 0.2.0 (on Unraid, all panels on it): the hub polls the PC (LibreHardwareMonitor), the NAS (Glances, the Unraid API) and Docker; panels read `/api/v1/stats`. The PC/NAS addresses, sensor IDs and the Unraid key moved into `hub.toml`.
+- Hub 0.3.0 (tagged, to install on Unraid): records every server series every 2 s (the last hour in memory, minute avg/max in `stats_min` for 8 days) and serves the graph on screen with the stats (`?hist=&window=&since=`: the whole window first, then only new points). Long windows draw the minute peaks as a band; the detail's Max is the real peak. HTTP/1.1 keep-alive for the occasional `hub: stats -> HTTP -1`. Panels poll every 10 s while asleep; the card's history file holds only the printer series now (`HIST_VERSION` 2).
+- Next: update the container, flash B, check the log (no more -1s) and the graphs (open full, bands on 6 h+), then A and D.
 
 ## New: the hub, step 1: the Network app's router and Pi-holes (2026-12-12; hub 0.1.3 on Unraid, all panels on it)
 - `hub/` ([HUB.md](HUB.md)): a Docker container on Unraid (`ghcr.io/sectr99/serverpanel-hub`, port 8787, appdata `/mnt/user/appdata/serverpanel-hub`) polls the router and both Pi-holes once for every panel, keeps history (speed every 5 s for 48 h, 1-minute averages and Pi-hole 10-minute totals for 90 days) and serves JSON with one token. The router and Pi-hole credentials moved into its `hub.toml`; `config.h` has `HUB_URL` / `HUB_TOKEN` (the old `PIHOLE_*` / `ROUTER_*` lines in config.h are unused: delete once A and D are on the hub).
