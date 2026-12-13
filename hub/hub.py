@@ -4,12 +4,12 @@
 Standard library only. Design: docs/HUB.md. Run:  python hub.py --config /config/hub.toml
 Self-check:  python hub.py --selftest
 """
-import argparse, hashlib, hmac, http.client, json, math, os, re, shutil, sqlite3, ssl, sys, threading, time, tomllib
+import argparse, email.utils, hashlib, hmac, http.client, json, math, os, re, shutil, sqlite3, ssl, sys, threading, time, tomllib
 import urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 STARTED = time.time()
 STEP = 5          # s between router traffic readings (lined up with the clock)
 RATE_WINDOW = 15  # s: speeds are taken over at least this (the meter moves in whole MB above 10 GB)
@@ -53,6 +53,8 @@ class Store:
                             "down_max REAL, up_max REAL)")
             self.db.execute("CREATE TABLE IF NOT EXISTS pihole_10m (ts INTEGER, inst TEXT, total INTEGER, "
                             "blocked INTEGER, PRIMARY KEY (ts, inst))")
+            self.db.execute("CREATE TABLE IF NOT EXISTS pihole_min (ts INTEGER, inst TEXT, total INTEGER, "
+                            "blocked INTEGER, PRIMARY KEY (ts, inst))")
             self.db.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
 
     def get(self, k):
@@ -76,6 +78,7 @@ class Store:
         self.q("DELETE FROM speed WHERE ts < ?", (now - 48 * 3600,))
         self.q("DELETE FROM speed_min WHERE ts < ?", (now - 90 * 86400,))
         self.q("DELETE FROM pihole_10m WHERE ts < ?", (now - 90 * 86400,))
+        self.q("DELETE FROM pihole_min WHERE ts < ?", (now - 48 * 3600,))
 
     def speed_window(self, window, now):
         """Slots oldest first, in 100 kb/s; -1 = no reading (the hub was down). end = the last slot's time."""
@@ -97,6 +100,20 @@ class Store:
                 down[s], up[s] = round(d / UNIT), round(u / UNIT)
                 pd, pu = max(pd, dm), max(pu, um)
         return {"step_s": step, "end": end, "down": down, "up": up, "peak_down": round(pd / UNIT), "peak_up": round(pu / UNIT)}
+
+
+    def queries_window(self, window, now):
+        """Pi-hole queries, all instances added, oldest first; -1 = no count for that slot. 1h: the hub's own
+        per-minute counts; 12h / 24h: Pi-hole's 10-minute history."""
+        if window == "1h":
+            end = int(now - 15) // 60 * 60  # the minute just ended may still be on its way (counted every 10 s)
+            rows = dict((ts, (t, b)) for ts, t, b in self.q(
+                "SELECT ts, SUM(total), SUM(blocked) FROM pihole_min WHERE ts > ? AND ts <= ? GROUP BY ts", (end - 3600, end)))
+            slots = [rows.get(t, (-1, -1)) for t in range(end - 59 * 60, end + 1, 60)]
+            return {"slot_min": 1, "end": end, "total": [t for t, _ in slots], "blocked": [b for _, b in slots]}
+        n = 72 if window == "12h" else 144
+        rows = self.q("SELECT ts, SUM(total), SUM(blocked) FROM pihole_10m GROUP BY ts ORDER BY ts DESC LIMIT ?", (n,))[::-1]
+        return {"slot_min": 10, "end": rows[-1][0] if rows else 0, "total": [r[1] for r in rows], "blocked": [r[2] for r in rows]}
 
 
 # ---------- the router: Netgear SOAP over HTTPS ----------
@@ -237,6 +254,8 @@ class PiHole(Source):
         super().__init__(f"pihole {n}")  # not the address: the health page needs no token
         self.url, self.password, self.store = cfg["url"].rstrip("/"), cfg.get("password", ""), store
         self.sid, self.lock = "", threading.Lock()
+        self.last_min = 0
+        self.offset = 0.0  # its clock minus the hub's, from its Date header: hosts' clocks can be minutes apart
         self.queries = self.blocked = self.clients = 0
         self.blocking, self.paused_s = True, 0
         self.top = []      # [(domain, count)]
@@ -248,7 +267,10 @@ class PiHole(Source):
                 req = urllib.request.Request(self.url + path, None if body is None else json.dumps(body).encode(),
                                              {"X-FTL-SID": self.sid, "Content-Type": "application/json"}, method=method)
                 try:
-                    return json.load(urllib.request.urlopen(req, timeout=5))
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        if resp.headers.get("Date"):
+                            self.offset = email.utils.parsedate_to_datetime(resp.headers["Date"]).timestamp() - time.time()
+                        return json.load(resp)
                 except urllib.error.HTTPError as e:
                     if e.code != 401 or attempt or not self.password:
                         raise RuntimeError(f"Pi-hole {path.split('?')[0]}: HTTP {e.code}")
@@ -282,6 +304,22 @@ class PiHole(Source):
         with self.store.lock, self.store.db:
             self.store.db.executemany("INSERT OR REPLACE INTO pihole_10m VALUES (?, ?, ?, ?)", rows)
 
+    # Pi-hole's blocked statuses (FTL's query status names)
+    BLOCKED = {"GRAVITY", "REGEX", "DENYLIST", "EXTERNAL_BLOCKED_IP", "EXTERNAL_BLOCKED_NULL", "EXTERNAL_BLOCKED_NXRA",
+               "EXTERNAL_BLOCKED_EDE15", "GRAVITY_CNAME", "REGEX_CNAME", "DENYLIST_CNAME", "SPECIAL_DOMAIN"}
+
+    def minute(self):
+        """The queries of the minute just ended: Pi-hole's history only has 10-minute slots, too coarse for the 1 h
+        graph. Counted from /api/queries for that minute (its total, and the blocked statuses in the list)."""
+        m = int(time.time() + self.offset) // 60 * 60  # by the Pi-hole's clock: its queries carry its timestamps
+        if m == self.last_min:
+            return
+        self.last_min = m
+        q = self.call("GET", f"/api/queries?from={m - 60}&until={m - 0.001}&length=2000")
+        blocked = sum(x.get("status") in self.BLOCKED for x in q.get("queries", []))
+        ts = round((m - self.offset) / 60) * 60  # filed under the hub's minute, so the Pi-holes' counts line up
+        self.store.q("INSERT OR REPLACE INTO pihole_min VALUES (?, ?, ?, ?)", (ts, self.url, q.get("recordsFiltered", 0), blocked))
+
     def set_blocking(self, seconds):
         body = {"blocking": seconds == 0}
         if seconds:
@@ -299,6 +337,7 @@ class PiHole(Source):
                     self.tops()
                 if n % 60 == 0:
                     self.history()
+                self.minute()
                 self.good()
                 n += 1
             except (OSError, urllib.error.URLError, ValueError):
@@ -417,6 +456,11 @@ def handler(hub, token):
                 return
             if path == "/api/v1/network":
                 return self.reply(200, hub.network())
+            if path == "/api/v1/network/queries":
+                w = dict(p.partition("=")[::2] for p in query.split("&") if p).get("window", "24h")
+                if w not in ("1h", "12h", "24h"):
+                    return self.reply(400, {"error": "window: 1h, 12h or 24h"})
+                return self.reply(200, hub.store.queries_window(w, time.time()))
             if path == "/api/v1/network/devices":
                 return self.reply(200, hub.devices())
             if path == "/api/v1/network/speed":
@@ -467,6 +511,13 @@ def selftest():
     assert w["down"][-1] == 500 and w["down"][-6] == 500 and w["down"][-7] == -1, w["down"][-9:]
     w = s.speed_window("7d", 3600)
     assert w["down"][-1] == 500, w["down"][-3:]  # the minutes 960..1260 roll up into the hour before 3600
+    for m in range(3600, 7200 + 1, 60):
+        s.q("INSERT INTO pihole_min VALUES (?, 'a', 10, 1)", (m,))
+        s.q("INSERT INTO pihole_min VALUES (?, 'b', 5, 2)", (m,))
+    q = s.queries_window("1h", 7200 + 20)
+    assert q["end"] == 7200 and len(q["total"]) == 60 and q["total"] == [15] * 60 and q["blocked"][-1] == 3, q
+    q = s.queries_window("1h", 7200 + 600)
+    assert q["total"][-1] == -1 and q["total"][-50] == 15, q["total"][-52:]
     r = Router({"host": "router", "password": ""}, s)
     r.check(b"cert A")                                  # first sight: pinned
     r.check(b"cert A")

@@ -82,7 +82,8 @@ Not in step 1: Jellyfin (it shares `services.cpp` but stays direct until step 4)
 |---|---|---|
 | `speed` | `ts, down, up`: every 5 s reading (bit/s) | 48 h |
 | `speed_min` | 1-minute averages and peaks | 90 days |
-| `pihole_10m` | 10-minute totals (queries, blocked), all Pi-holes added | 90 days |
+| `pihole_10m` | 10-minute totals (queries, blocked) from each Pi-hole's `/api/history` | 90 days |
+| `pihole_min` | 1-minute totals per Pi-hole, counted from `/api/queries` for the minute just ended (`recordsFiltered`, and the blocked statuses in the list), picked by the Pi-hole's own clock (its `Date` header: Unraid's was 292 s off) and filed under the hub's minute | 48 h |
 
 About 35,000 rows a day at 5 s: a few MB. Pruning runs hourly. Pi-hole keeps only 24 h itself; the hub's own table is
 what makes a 7-day query graph possible later.
@@ -129,6 +130,16 @@ clock (the difference measured at each fetch), since the two clocks can disagree
 
 ```json
 {"step_s": 5, "end": 1797113425, "now": 1797113426.512, "down": [/* 61 */], "up": [/* 61 */], "peak_down": 1480, "peak_up": 42}
+```
+
+### `GET /api/v1/network/queries?window=1h|12h|24h`
+
+The Overview's queries graph, all Pi-holes added: `1h` is 60 one-minute slots from `pihole_min` (ending 15 s back, so
+the minute just ended has been counted); `12h` / `24h` are the newest 72 / 144 of Pi-hole's 10-minute slots. `-1` = no
+count. Polled every 20 s for `1h`, every 60 s otherwise, while the Overview shows.
+
+```json
+{"slot_min": 1, "end": 1797121140, "total": [/* 60 */], "blocked": [/* 60 */]}
 ```
 
 ### `GET /api/v1/network/devices`
