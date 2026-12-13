@@ -49,9 +49,7 @@ Display | Night | a page per app (the tab it opens on, its options, its sources)
 ## Data sources
 | Source | Protocol | Cadence | Task | Notes |
 |---|---|---|---|---|
-| PC "WINTERMUTE" | LibreHardwareMonitor HTTP `:8085/Sensor` | 2 s, 5 requests, keep-alive | fetch (core 0, prio 1) | sensor IDs in config.h; dropped request keeps the last value |
-| NAS "SAGA" | Glances `:61208/api/5` | quicklook+network 2 s; sensors+gpu 6 s; containers 10 s | fetch | network rate from byte counters over our own interval (Glances' rate fields are per-any-client) |
-| Unraid API | GraphQL POST `/graphql` | 30 s | fetch | API key in config.h |
+| Server stats (the hub: PC, NAS, Unraid, Docker) | hub `GET /api/v1/stats`, plain HTTP, Bearer token, keep-alive | 2 s | fetch (core 0, prio 1) | the hub polls LibreHardwareMonitor (5 sensors, 2 s), Glances (quicklook + network 2 s, sensors + GPU 6 s, containers 10 s) and the Unraid API (30 s); a source marked not `up` leaves the panel's last values, which its age checks blank |
 | Printer P1S | MQTT over TLS 8883, `device/<SN>/report`, `pushall` on connect | ~1 s pushes | printer (prio 1) | partial reports merged; paused while the radar app shows |
 | Printer camera | TLS 6000, 80-byte login, 16-byte header + JPEG | ~1 fps 1280x720 | printer-cam (prio 1) | only while printer page/full camera shows; decoded at 1/2 on core 0 |
 | Radar map | Esri World Dark Gray tiles (Base jpg + Reference png), HTTPS | once per place+zoom, kept | radar (idle prio) | CARTO now needs an API key (watermark) |

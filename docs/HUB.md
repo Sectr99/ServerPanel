@@ -1,8 +1,9 @@
-# Hub: design, step 1 (Network)
+# Hub: design (step 1: Network; step 2: server stats)
 
 A small Docker container on the Unraid host that polls the homelab's sources once, keeps their history, and serves
-the panels everything they draw over plain HTTP with one token. Step 1 moves the Network app (router + Pi-holes) onto
-it; later steps move the PC/NAS stats, the radar, Spotify, Jellyfin and the printer's status the same way.
+the panels everything they draw over plain HTTP with one token. Step 1 moved the Network app (router + Pi-holes) onto
+it, step 2 the Server Stats pages (PC, NAS, Unraid, Docker); later steps may move the radar, Spotify, Jellyfin and the
+printer's status the same way.
 
 ## Why
 
@@ -154,6 +155,27 @@ The Devices tab, polled every 30 s while it shows. Most DNS queries first, as no
 
 The pause button. Body `{"seconds": 300}`; `0` resumes. The hub applies it to every Pi-hole and answers with the new
 `blocking` / `paused_s`.
+
+### `GET /api/v1/stats`
+
+Step 2 (hub 0.2.0): every Server Stats reading in one reply, polled by each panel every 2 s. The hub polls
+LibreHardwareMonitor (`[pc]`: five sensor IDs, every 2 s), Glances (`[nas]`: quicklook and the network counters every
+2 s, sensors and GPU every 6 s, containers every 10 s) and the Unraid API (`unraid_key`, every 30 s), like the panels
+did. `up` is false when that source's last poll failed or is too old (10 s; 70 s Unraid; 30 s Docker); the values are
+the last ones it got. `null` = unknown (a spun-down disk's temperature, no GPU).
+
+```json
+{"pc": {"up": true, "error": "", "cpu": 12.9, "cpu_t": 46.0, "gpu": 2.55, "gpu_t": 48.0, "ram": 39.55},
+ "nas": {"up": true, "error": "", "cpu": 1.3, "cpu_t": 44.0, "gpu": 0.0, "gpu_t": 39.0, "ram": 31.1,
+         "rx_bps": 94537.31, "tx_bps": 107531.32},
+ "unraid": {"up": true, "error": "", "disks": [{"name": "disk1", "pct": 75.02, "size_tb": 9.999, "temp": null}],
+            "array_size_kb": 39719878420.0, "array_free_kb": 9919878420.0},
+ "docker": {"up": true, "error": "", "containers": [{"name": "jellyfin", "status": "running", "up_s": 21763,
+                                                     "cpu": 0.01, "mem_mb": 155.9}]}}
+```
+
+The graphs' history stays on the panels in this step (recorded from these readings, saved to their cards); serving
+it from the hub, so graphs open full, is the next step.
 
 ### `GET /api/v1/health`
 

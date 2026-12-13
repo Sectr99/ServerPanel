@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""ServerPanel hub: polls the router and the Pi-holes once for every panel, keeps their history, serves it over HTTP.
+"""ServerPanel hub: polls the PC, the NAS, the router and the Pi-holes once for every panel, keeps their history,
+serves it over HTTP.
 
 Standard library only. Design: docs/HUB.md. Run:  python hub.py --config /config/hub.toml
 Self-check:  python hub.py --selftest
 """
 import argparse, email.utils, hashlib, hmac, http.client, json, math, os, re, shutil, sqlite3, ssl, sys, threading, time, tomllib
-import urllib.error, urllib.request
+import urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.1.3"
+VERSION = "0.2.0"
 STARTED = time.time()
 STEP = 5          # s between router traffic readings (lined up with the clock)
 RATE_WINDOW = 15  # s: speeds are taken over at least this (the meter moves in whole MB above 10 GB)
@@ -349,6 +350,133 @@ class PiHole(Source):
             time.sleep(10)
 
 
+# ---------- server stats: the PC (LibreHardwareMonitor), the NAS (Glances, the Unraid API) ----------
+def get_json(url, body=None, headers=None):
+    req = urllib.request.Request(url, None if body is None else json.dumps(body).encode(),
+                                 {"Content-Type": "application/json", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=4) as resp:
+        return json.load(resp)
+
+
+def num(v):
+    """A reading as a float, None when missing (GraphQL BigInts arrive as strings)."""
+    try:
+        f = float(v)
+        return None if math.isnan(f) else f
+    except (TypeError, ValueError):
+        return None
+
+
+class Poller(Source):
+    """A source polled every `step` seconds, lined up with the clock."""
+    step, down = 2, "No answer"
+
+    def run(self):
+        while True:
+            try:
+                self.poll()
+                self.good()
+            except (OSError, ValueError):  # no connection, timeouts, HTTP errors, bad JSON
+                self.bad(self.down)
+            except Exception as e:
+                self.bad(str(e)[:47])
+            time.sleep(self.step - time.time() % self.step)
+
+
+class PC(Poller):
+    KEYS = ("cpu", "cpu_t", "gpu", "gpu_t", "ram")
+    down = "No answer from LibreHardwareMonitor"
+
+    def __init__(self, cfg):
+        super().__init__("pc")
+        self.url, self.ids = cfg["url"].rstrip("/"), {k: cfg.get(k, "") for k in self.KEYS}
+        self.v = dict.fromkeys(self.KEYS)
+
+    def poll(self):
+        for k, sid in self.ids.items():
+            if not sid:
+                continue
+            try:
+                self.v[k] = num(get_json(f"{self.url}/Sensor?action=Get&id={urllib.parse.quote(sid)}").get("value"))
+            except urllib.error.HTTPError:
+                self.v[k] = None  # a wrong sensor ID only blanks that reading
+
+
+class NAS(Poller):
+    """Glances: load and memory every 2 s, the network rate from its byte counters, temperatures and the GPU every 6 s."""
+    down = "No answer from Glances"
+
+    def __init__(self, cfg):
+        super().__init__("nas")
+        self.url = cfg["glances"].rstrip("/") + "/api/5/"
+        self.iface, self.temp_label = cfg.get("iface", "eth0"), cfg.get("cpu_temp_label", "")
+        self.v = dict.fromkeys(("cpu", "cpu_t", "gpu", "gpu_t", "ram", "rx_bps", "tx_bps"))
+        self.last, self.n = None, 0  # (time, rx bytes, tx bytes) of the last network reading
+
+    def poll(self):
+        q = get_json(self.url + "quicklook")
+        self.v |= {"cpu": num(q.get("cpu")), "ram": num(q.get("mem"))}
+        n = get_json(self.url + "network/interface_name/value/" + urllib.parse.quote(self.iface))[self.iface][0]
+        now, rx, tx = time.time(), n["bytes_recv_cumul"], n["bytes_sent_cumul"]
+        if self.last and rx >= self.last[1] and tx >= self.last[2] and now - self.last[0] >= 0.5:  # not after a reset
+            dt = now - self.last[0]
+            self.v |= {"rx_bps": (rx - self.last[1]) * 8 / dt, "tx_bps": (tx - self.last[2]) * 8 / dt}
+        self.last = (now, rx, tx)
+        self.n += 1
+        if self.n % 3 != 1:
+            return
+        temps = [x for x in get_json(self.url + "sensors").get("data", []) if x.get("type") == "temperature_core"]
+        mine = [x for x in temps if x.get("label") == self.temp_label]
+        self.v["cpu_t"] = num((mine or temps or [{}])[0].get("value"))  # the named sensor, else the first one
+        g = get_json(self.url + "gpu").get("data") or [{}]  # empty unless Glances runs with --runtime=nvidia
+        self.v |= {"gpu": num(g[0].get("proc")), "gpu_t": num(g[0].get("temperature"))}
+
+
+class Docker(Poller):
+    step, down = 10, "No answer from Glances"
+
+    def __init__(self, cfg):
+        super().__init__("docker")
+        self.url, self.list = cfg["glances"].rstrip("/") + "/api/5/containers", []
+
+    def poll(self):
+        now, out = time.time(), []
+        for c in get_json(self.url).get("data", []):
+            started = num(c.get("started_at"))
+            out.append({"name": c.get("name", "?"), "status": c.get("status", "?"),
+                        "up_s": int(now - started) if started else None,
+                        # like docker stats: 100% = one thread, so divide by the threads it may use; memory minus page cache
+                        "cpu": round((num(c.get("cpu_percent")) or 0) / max(1, num(c.get("cpu_limit")) or 1), 2),
+                        "mem_mb": round(((num(c.get("memory_usage")) or 0) - (num(c.get("memory_inactive_file")) or 0)) / 1048576, 1)})
+        self.list = sorted(out, key=lambda c: c["name"].lower())
+
+
+class Unraid(Poller):
+    step, down = 30, "No answer from the Unraid API"
+    QUERY = "{array{disks{name status temp fsSize fsFree} caches{name status temp fsSize fsFree}}}"
+
+    def __init__(self, cfg):
+        super().__init__("unraid")
+        self.url, self.key = cfg.get("unraid", "").rstrip("/") + "/graphql", cfg.get("unraid_key", "")
+        self.disks, self.size_kb, self.free_kb = [], 0.0, 0.0
+
+    def poll(self):
+        a = get_json(self.url, {"query": self.QUERY}, {"x-api-key": self.key}).get("data", {}).get("array")
+        if not a:
+            raise RuntimeError("Unraid API: no array (check the key)")
+        disks, size, free = [], 0.0, 0.0
+        for group in ("disks", "caches"):
+            for k in a.get(group) or []:
+                sz, fr = num(k.get("fsSize")) or 0, num(k.get("fsFree")) or 0
+                if k.get("status") == "DISK_NP" or sz <= 0:
+                    continue
+                disks.append({"name": k.get("name", "?"), "pct": round(100 * (sz - fr) / sz, 2), "size_tb": round(sz / 1e9, 3),
+                              "temp": num(k.get("temp"))})  # None while spun down
+                if group == "disks":
+                    size, free = size + sz, free + fr
+        self.disks, self.size_kb, self.free_kb = disks, size, free
+
+
 # ---------- what the panels ask for ----------
 class Hub:
     def __init__(self, cfg, store):
@@ -357,9 +485,17 @@ class Hub:
         self.pis = [PiHole(p, store, i + 1) for i, p in enumerate(p for p in cfg.get("pihole", []) if p.get("url"))]
         for p in self.pis:
             log(f"{p.name}: {p.url}")
+        pc, nas = cfg.get("pc", {}), cfg.get("nas", {})
+        self.pc = PC(pc) if pc.get("url") else None
+        self.nas = NAS(nas) if nas.get("glances") else None
+        self.docker = Docker(nas) if nas.get("glances") else None
+        self.unraid = Unraid(nas) if nas.get("unraid") and nas.get("unraid_key") else None
+
+    def sources(self):
+        return [s for s in (self.pc, self.nas, self.unraid, self.docker, self.router, *self.pis) if s]
 
     def start(self):
-        for s in [self.router, *self.pis]:
+        for s in self.sources():
             if s:
                 threading.Thread(target=s.run, daemon=True, name=s.name).start()
 
@@ -425,7 +561,18 @@ class Hub:
 
     def health(self):
         return {"version": VERSION, "uptime_s": int(time.time() - STARTED),
-                "sources": [s.health() for s in [self.router, *self.pis] if s]}
+                "sources": [s.health() for s in self.sources()]}
+
+    def stats(self):
+        """Every server reading in one reply, for the Server Stats pages; None = unknown."""
+        def part(s, max_age, **v):
+            return {"up": bool(s and s.up(max_age)), "error": s.error if s else "Not set up", **(v if s and s.ok_at else {})}
+        rnd = lambda d: {k: None if v is None else round(v, 2) for k, v in d.items()}
+        return {"pc": part(self.pc, 10, **rnd(self.pc.v) if self.pc else {}),
+                "nas": part(self.nas, 10, **rnd(self.nas.v) if self.nas else {}),
+                "unraid": part(self.unraid, 70, **({"disks": self.unraid.disks, "array_size_kb": self.unraid.size_kb,
+                                                     "array_free_kb": self.unraid.free_kb} if self.unraid else {})),
+                "docker": part(self.docker, 30, **({"containers": self.docker.list} if self.docker else {}))}
 
 
 def handler(hub, token):
@@ -454,6 +601,8 @@ def handler(hub, token):
                 return self.reply(200, hub.health())
             if not self.authed():
                 return
+            if path == "/api/v1/stats":
+                return self.reply(200, hub.stats())
             if path == "/api/v1/network":
                 return self.reply(200, hub.network())
             if path == "/api/v1/network/queries":
@@ -528,6 +677,9 @@ def selftest():
         pass
     r.pin = hashlib.sha256(b"cert B").hexdigest()       # cert = "..." in hub.toml accepts the new one
     r.check(b"cert B")
+    assert num("12.5") == 12.5 and num(None) is None and num("x") is None and num(float("nan")) is None
+    st = Hub({}, s).stats()
+    assert st["pc"] == {"up": False, "error": "Not set up"} and not st["docker"]["up"], st
     print("selftest ok")
 
 
@@ -557,7 +709,7 @@ def main():
     hub = Hub(cfg, Store(str(cfg_path.with_name("hub.db"))))
     hub.start()
     port = int(cfg.get("port", 8787))
-    log(f"serverpanel-hub {VERSION} on port {port}: router {'on' if hub.router else 'off'}, {len(hub.pis)} Pi-hole(s)")
+    log(f"serverpanel-hub {VERSION} on port {port}: " + ", ".join(s.name for s in hub.sources()))
     ThreadingHTTPServer(("", port), handler(hub, token)).serve_forever()
 
 

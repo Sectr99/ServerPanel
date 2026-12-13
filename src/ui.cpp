@@ -943,7 +943,7 @@ static void drawStoragePage(const Data& d, bool unraidOn) {
   const int sh = 120;
   card(M, TOP, BODY_W, sh);
   if (!d.nDisks) {
-    text(M + 20, TOP + 40, *UNRAID_API_KEY ? "Waiting for Unraid API..." : "Set UNRAID_API_KEY in config.h", F_STAT, C_DIM);
+    text(M + 20, TOP + 40, *HUB_URL ? "Waiting for the Unraid API (through the hub)..." : "Set HUB_URL and HUB_TOKEN in config.h", F_STAT, C_DIM);
     return;
   }
   char buf[48];

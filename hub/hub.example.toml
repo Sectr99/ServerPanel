@@ -5,6 +5,25 @@ panel_token = ""   # at least 16 characters, e.g. from: python -c "import secret
                    # the same value goes in each panel's config.h as HUB_TOKEN
 port = 8787
 
+# Server Stats: the PC's LibreHardwareMonitor web server (Options > Remote Web Server). Empty url = off.
+[pc]
+url = "http://192.168.1.20:8085"
+# Sensor IDs from <url>/data.json ("SensorId" fields; docs/SETUP.md has a one-liner to list them). Empty = that reading off.
+cpu = "/intelcpu/0/load/0"           # CPU Total
+cpu_t = "/intelcpu/0/temperature/8"  # CPU Package
+gpu = "/gpu-nvidia/0/load/7"         # D3D 3D, like Task Manager
+gpu_t = "/gpu-nvidia/0/temperature/0"
+ram = "/ram/load/0"
+
+# Server Stats: the NAS. Glances (API 5) for load, network, temperatures, GPU and containers; empty glances = off.
+[nas]
+glances = "http://192.168.1.99:61208"
+iface = "eth0"                       # the physical NIC
+cpu_temp_label = "CPU"               # Glances sensor label; falls back to the first temperature sensor
+# Unraid API (disk usage and temperatures without spinning disks up). Empty key = the Storage page off.
+unraid = "http://192.168.1.99"
+unraid_key = ""                      # Unraid: Settings > Management Access > API Keys
+
 # Netgear router (SOAP over HTTPS). Empty host = off.
 [router]
 host = "192.168.1.1"

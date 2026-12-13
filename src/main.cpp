@@ -33,182 +33,94 @@ Data shared;
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint32_t fetchGen = 0;  // bumped after each fetch round (even a failed one): loop() redraws on change
 
-// ---------- fetching ----------
-// One kept-alive (HTTP/1.1) connection per server polled every round. Opening a new one for each of a round's
-// ~9 requests loaded LHM's small web server enough that it dropped the odd one. The Unraid API (every 30 s) doesn't
-// bother.
-struct Conn { WiFiClient net; HTTPClient http; };
-static Conn lhmConn, glancesConn;
+// ---------- fetching: the server stats come from the hub (hub/hub.py), which polls the PC and the NAS ----------
+static WiFiClient statsNet;  // kept alive: one request every 2 s
+static HTTPClient statsHttp;
 
-// conn: reuse that server's connection. filter: keep only these fields while parsing.
-static bool getJson(const String& url, JsonDocument& doc, const char* body = nullptr, int* status = nullptr,
-                    Conn* conn = nullptr, const JsonDocument* filter = nullptr, uint16_t timeoutMs = 2000) {
-  HTTPClient local;
-  HTTPClient& http = conn ? conn->http : local;
+static float num(JsonVariantConst v) { return v.isNull() ? NAN : v.as<float>(); }  // null = unknown
+
+// Container uptime like Glances 4 gave it: "45 mins", "a week".
+static void upText(char* out, size_t n, long up) {
+  const struct { long s; const char *one, *many; } units[] = {
+      {604800, "a week", "weeks"}, {86400, "a day", "days"}, {3600, "an hour", "hours"}, {60, "a min", "mins"}};
+  *out = 0;
+  if (up < 0) return;
+  if (up < 60) { strlcpy(out, "just now", n); return; }
+  for (const auto& u : units)
+    if (up >= u.s) {
+      if (up < 2 * u.s) strlcpy(out, u.one, n);
+      else snprintf(out, n, "%ld %s", up / u.s, u.many);
+      return;
+    }
+}
+
+static void fetchStats(Data& d) {
+  if (!*HUB_URL) return;
   int code = -1;
   for (int attempt = 0; attempt < 2; attempt++) {
-    bool reused = conn && conn->net.connected();
-    http.setConnectTimeout(800);
-    http.setTimeout(timeoutMs);
-    http.setReuse(conn != nullptr);
-    if (!(conn ? http.begin(conn->net, url) : http.begin(url))) return false;
-    if (body) {
-      http.addHeader("Content-Type", "application/json");
-      http.addHeader("x-api-key", UNRAID_API_KEY);
-      code = http.POST(body);
-    } else {
-      code = http.GET();
-    }
+    const bool reused = statsNet.connected();
+    statsHttp.setConnectTimeout(800);
+    statsHttp.setTimeout(2000);
+    statsHttp.setReuse(true);
+    if (!statsHttp.begin(statsNet, String(HUB_URL) + "/api/v1/stats")) return;
+    statsHttp.addHeader("Authorization", "Bearer " HUB_TOKEN);
+    code = statsHttp.GET();
     if (code > 0 || !reused) break;
-    http.end();  // the server had closed the kept connection while idle: reconnect once
-    conn->net.stop();
+    statsHttp.end();  // the hub closed the kept connection while idle: reconnect once
+    statsNet.stop();
   }
-  if (status) *status = code;
-  bool ok = code == 200 && !(filter ? deserializeJson(doc, http.getString(), DeserializationOption::Filter(*filter))
-                                    : deserializeJson(doc, http.getString()));
-  http.end();
-  if (!ok) logOut.printf("%s -> HTTP %d\n", url.c_str(), code);
-  return ok;
-}
-
-static float num(JsonVariantConst v) {  // GraphQL BigInt may arrive as a string
-  if (v.isNull()) return NAN;
-  return v.is<const char*>() ? atof(v.as<const char*>()) : v.as<float>();
-}
-
-// GET replies are {"value":..,"min":..,"max":..}. A bad sensor ID only blanks that gauge.
-// A connection failure (code < 0) keeps the previous value: LHM drops the odd request when several panels poll it,
-// and the 15 s pcOk check in loop() still blanks the page if the PC is really gone.
-static float lhm(const char* id, bool& ok, float prev) {
-  if (!ok) return prev;  // host already failed this round, don't stack timeouts
   JsonDocument doc(&psram);
-  int code = -1;
-  bool got = getJson(String("http://" PC_HOST ":") + PC_PORT + "/Sensor?action=Get&id=" + id, doc, nullptr, &code,
-                     &lhmConn);
-  ok = code > 0;
-  if (!ok) return prev;
-  return got ? num(doc["value"]) : NAN;
-}
-
-static void fetchPC(Data& d) {
-  bool ok = true;
-  d.pcCpu = lhm(LHM_CPU_LOAD, ok, d.pcCpu);
-  d.pcCpuT = lhm(LHM_CPU_TEMP, ok, d.pcCpuT);
-  d.pcGpu = lhm(LHM_GPU_LOAD, ok, d.pcGpu);
-  d.pcGpuT = lhm(LHM_GPU_TEMP, ok, d.pcGpuT);
-  d.pcRam = lhm(LHM_RAM_LOAD, ok, d.pcRam);
-  if (ok) d.pcOk = millis();
-}
-
-static void fetchGlances(Data& d) {
-  const String base = String("http://" NAS_HOST ":") + GLANCES_PORT + "/api/5/";
-  JsonDocument doc(&psram);
-  if (!getJson(base + "quicklook", doc, nullptr, nullptr, &glancesConn)) return;
-  d.nasCpu = num(doc["cpu"]);
-  d.nasRam = num(doc["mem"]);
-
-  if (getJson(base + "network/interface_name/value/" NAS_IFACE, doc, nullptr, nullptr, &glancesConn)) {
-    // Rates from Glances' cumulative byte counters over this panel's own polling interval. Its *_rate_per_sec fields
-    // cover the time since *any* client last asked, so with two panels polling in step, one got a few-ms window and
-    // a rate that was mostly noise.
-    JsonVariantConst n = doc[NAS_IFACE][0];
-    static double lastRx = -1, lastTx = -1;
-    static uint32_t lastMs = 0;
-    double rx = n["bytes_recv_cumul"] | -1.0, tx = n["bytes_sent_cumul"] | -1.0;
-    uint32_t now = millis();
-    if (rx >= lastRx && tx >= lastTx && lastRx >= 0 && now - lastMs >= 500) {  // skips the first poll and counter resets
-      float dt = (now - lastMs) / 1000.0f;
-      d.nasRx = (rx - lastRx) * 8 / dt;
-      d.nasTx = (tx - lastTx) * 8 / dt;
-    }
-    lastRx = rx; lastTx = tx; lastMs = now;
-  }
-  // Temperatures change slowly and each graph point averages several readings: every third round (6 s) is plenty.
-  // Between fetches the last values carry over (the fetch task starts each round from shared).
-  static uint8_t rounds = 0;
-  if (rounds++ % 3) { d.nasOk = millis(); return; }
-  // API 5 wraps the sensors, GPU and container lists in {"data": [...]}.
-  static JsonDocument sensorFilter;  // a full sensors list is several KB; three fields of each entry are used
-  if (sensorFilter.isNull()) for (const char* k : {"type", "label", "value"}) sensorFilter["data"][0][k] = true;
-  if (getJson(base + "sensors", doc, nullptr, nullptr, &glancesConn, &sensorFilter)) {
-    float fallback = NAN, t = NAN;
-    for (JsonVariantConst s : doc["data"].as<JsonArrayConst>()) {
-      if (s["type"] != "temperature_core") continue;
-      if (s["label"] == NAS_CPU_TEMP_LABEL) t = num(s["value"]);
-      if (isnan(fallback)) fallback = num(s["value"]);
-    }
-    d.nasCpuT = isnan(t) ? fallback : t;
-  }
-  // GPU (RTX 3080): Glances only sees it when its container runs with --runtime=nvidia; otherwise "[]".
-  d.nasGpu = d.nasGpuT = NAN;
-  if (getJson(base + "gpu", doc, nullptr, nullptr, &glancesConn) && doc["data"][0]) {
-    d.nasGpu = num(doc["data"][0]["proc"]);
-    d.nasGpuT = num(doc["data"][0]["temperature"]);
-  }
-  d.nasOk = millis();
-}
-
-static void fetchDocker(Data& d) {
-  JsonDocument filter, doc(&psram);
-  for (const char* k : {"name", "status", "started_at", "cpu_percent", "cpu_limit", "memory_usage", "memory_inactive_file"})
-    filter["data"][0][k] = true;
-  if (!getJson(String("http://" NAS_HOST ":") + GLANCES_PORT + "/api/5/containers", doc, nullptr, nullptr, &glancesConn,
-               &filter, 3000))  // docker stats can be slow
+  const bool ok = code == 200 && !deserializeJson(doc, statsHttp.getString());
+  statsHttp.end();
+  if (!ok) {
+    static int lastCode = 0;  // log a change, not every 2 s while the hub is away
+    if (code != lastCode) logOut.printf("hub: stats -> HTTP %d\n", code);
+    lastCode = code;
     return;
-  d.nCtr = 0;
-  const time_t now = time(nullptr);
-  for (JsonVariantConst c : doc["data"].as<JsonArrayConst>()) {
-    if (d.nCtr >= MAX_CTR) break;
-    Container& x = d.ctr[d.nCtr++];
-    strlcpy(x.name, c["name"] | "?", sizeof x.name);
-    strlcpy(x.status, c["status"] | "?", sizeof x.status);
-    // Uptime like Glances 4 gave it ("45 mins", "a week"); API 5 gives the start time. Blank until NTP has the clock.
-    const long up = now > 1700000000 ? long(now - (c["started_at"] | now)) : -1;
-    const struct { long s; const char *one, *many; } units[] = {
-        {604800, "a week", "weeks"}, {86400, "a day", "days"}, {3600, "an hour", "hours"}, {60, "a min", "mins"}};
-    *x.uptime = 0;
-    for (const auto& u : units)
-      if (up >= u.s) {
-        if (up < 2 * u.s) strlcpy(x.uptime, u.one, sizeof x.uptime);
-        else snprintf(x.uptime, sizeof x.uptime, "%ld %s", up / u.s, u.many);
-        break;
-      }
-    if (up >= 0 && up < 60) strlcpy(x.uptime, "just now", sizeof x.uptime);
-    // Glances reports CPU like `docker stats`: 100% = one thread, so up to 1200% on the 12-thread 5600X.
-    // Divide by the threads the container may use (cpu_limit) to get a share of the whole CPU, like the NAS gauge.
-    x.cpu = (c["cpu_percent"] | 0.0f) / std::max(1.0f, c["cpu_limit"] | 1.0f);
-    x.memMB = ((c["memory_usage"] | 0.0) - (c["memory_inactive_file"] | 0.0)) / 1048576;  // like `docker stats`: minus page cache
   }
-  std::sort(d.ctr, d.ctr + d.nCtr, [](const Container& a, const Container& b) { return strcasecmp(a.name, b.name) < 0; });
-  d.dockerOk = millis();
-}
-
-static void fetchUnraid(Data& d) {
-  if (!*UNRAID_API_KEY) return;
-  JsonDocument doc(&psram);
-  const char* q =
-      R"({"query":"{array{disks{name status temp fsSize fsFree} caches{name status temp fsSize fsFree}}}"})";
-  if (!getJson("http://" NAS_HOST "/graphql", doc, q) || doc["data"]["array"].isNull()) return;
-  d.nDisks = 0;
-  d.arraySizeKB = d.arrayFreeKB = 0;
-  for (const char* group : {"disks", "caches"}) {
-    for (JsonVariantConst k : doc["data"]["array"][group].as<JsonArrayConst>()) {
-      float size = num(k["fsSize"]), freeKB = num(k["fsFree"]);
-      if (k["status"] == "DISK_NP" || !(size > 0) || d.nDisks >= MAX_DISKS) continue;
+  const uint32_t now = millis();
+  JsonObjectConst pc = doc["pc"], nas = doc["nas"], un = doc["unraid"], dk = doc["docker"];
+  if (pc["up"]) {
+    d.pcCpu = num(pc["cpu"]); d.pcCpuT = num(pc["cpu_t"]); d.pcGpu = num(pc["gpu"]); d.pcGpuT = num(pc["gpu_t"]);
+    d.pcRam = num(pc["ram"]);
+    d.pcOk = now;
+  }
+  if (nas["up"]) {
+    d.nasCpu = num(nas["cpu"]); d.nasCpuT = num(nas["cpu_t"]); d.nasGpu = num(nas["gpu"]); d.nasGpuT = num(nas["gpu_t"]);
+    d.nasRam = num(nas["ram"]); d.nasRx = num(nas["rx_bps"]); d.nasTx = num(nas["tx_bps"]);
+    d.nasOk = now;
+  }
+  if (un["up"]) {
+    d.nDisks = 0;
+    for (JsonObjectConst k : un["disks"].as<JsonArrayConst>()) {
+      if (d.nDisks >= MAX_DISKS) break;
       Disk& x = d.disks[d.nDisks++];
       strlcpy(x.name, k["name"] | "?", sizeof x.name);
-      x.pct = 100.0f * (size - freeKB) / size;
-      x.sizeTB = size / 1e9f;
-      x.temp = num(k["temp"]);  // null/NaN when spun down
-      if (group[0] == 'd') { d.arraySizeKB += size; d.arrayFreeKB += freeKB; }
+      x.pct = num(k["pct"]);
+      x.sizeTB = num(k["size_tb"]);
+      x.temp = num(k["temp"]);  // NaN while spun down
     }
+    d.arraySizeKB = un["array_size_kb"] | 0.0;
+    d.arrayFreeKB = un["array_free_kb"] | 0.0;
+    d.unraidOk = now;
   }
-  d.unraidOk = millis();
+  if (dk["up"]) {
+    d.nCtr = 0;
+    for (JsonObjectConst c : dk["containers"].as<JsonArrayConst>()) {  // sorted by name
+      if (d.nCtr >= MAX_CTR) break;
+      Container& x = d.ctr[d.nCtr++];
+      strlcpy(x.name, c["name"] | "?", sizeof x.name);
+      strlcpy(x.status, c["status"] | "?", sizeof x.status);
+      upText(x.uptime, sizeof x.uptime, c["up_s"].isNull() ? -1 : c["up_s"].as<long>());
+      x.cpu = c["cpu"] | 0.0f;
+      x.memMB = c["mem_mb"] | 0.0f;
+    }
+    d.dockerOk = now;
+  }
 }
 
 static void fetchTask(void*) {
   Data d;
-  uint32_t lastUnraid = 0, lastDocker = 0;
   bool wasUp = false;
   for (;;) {
     uint32_t t0 = millis();
@@ -217,10 +129,7 @@ static void fetchTask(void*) {
     wasUp = up;
     if (up) {
       portENTER_CRITICAL(&mux); d = shared; portEXIT_CRITICAL(&mux);
-      fetchPC(d);
-      fetchGlances(d);
-      if (!lastUnraid || millis() - lastUnraid > 30000) { lastUnraid = millis(); fetchUnraid(d); }
-      if (!lastDocker || millis() - lastDocker > 10000) { lastDocker = millis(); fetchDocker(d); }
+      fetchStats(d);
       portENTER_CRITICAL(&mux); shared = d; portEXIT_CRITICAL(&mux);
     }
     fetchGen++;  // also without Wi-Fi, so the header's "Wi-Fi connecting..." shows promptly

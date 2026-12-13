@@ -12,17 +12,17 @@ Besides the server stats, the panel can be a weather radar, a Spotify controller
    ```powershell
    New-NetFirewallRule -DisplayName "LibreHardwareMonitor" -Direction Inbound -Protocol TCP -LocalPort 8085 -Profile Private -Action Allow
    ```
-5. List your sensor IDs, then paste the right ones into `src/config.h`:
+5. List your sensor IDs, then put the right ones under `[pc]` in the hub's `hub.toml` (the hub polls the PC for every panel; see the Network section below for installing it):
    ```powershell
    function walk($n){ if($n.SensorId){ "{0,-38} {1,-26} {2}" -f $n.SensorId,$n.Text,$n.Value }; $n.Children | % { walk $_ } }; walk (irm http://localhost:8085/data.json)
    ```
 
 ## 2. NAS (Unraid)
 - **Glances**: Apps → search "Glances" → install with **Network Type: Host**. Check `http://NAS_IP:61208/api/5/quicklook` returns JSON.
-  - Find your CPU temp label with `http://NAS_IP:61208/api/5/sensors` and set `NAS_CPU_TEMP_LABEL` to it.
+  - Find your CPU temp label with `http://NAS_IP:61208/api/5/sensors` and set `cpu_temp_label` under `[nas]` in `hub.toml` to it, with the Glances address and `iface`.
   - The Docker page needs `/var/run/docker.sock` mounted in the Glances container (the Unraid template does this).
   - GPU stats (NVIDIA): run Glances from `nicolargo/glances:ubuntu-latest-full` (the Alpine image can't load NVIDIA's glibc libraries) with `--runtime=nvidia`, `NVIDIA_VISIBLE_DEVICES=all` and `NVIDIA_DRIVER_CAPABILITIES=all`, plus the Nvidia Driver plugin on Unraid. Check `http://NAS_IP:61208/api/5/gpu` isn't `[]`.
-- **Storage page (Unraid API, built into 7.2+, otherwise install the Unraid Connect plugin)**: Settings → Management Access → API Keys → create a key with read access to the array, then paste it into `UNRAID_API_KEY`. Disk temps come from Unraid's cache, so spun-down disks stay asleep.
+- **Storage page (Unraid API, built into 7.2+, otherwise install the Unraid Connect plugin)**: Settings → Management Access → API Keys → create a key with read access to the array, then put it in `unraid_key` under `[nas]` in `hub.toml`. Disk temps come from Unraid's cache, so spun-down disks stay asleep.
 
 ## 3D printer (optional): Bambu Lab P1 series
 The printer page is built around the printer's camera (tap it for full screen), with progress, layers, time left and finish time underneath and nozzle/bed temperatures, fans, speed, filament and errors beside it. It reads the printer's local MQTT broker (TLS, port 8883) and its camera stream (TLS, port 6000). No cloud account or extra software is needed. The camera only streams while the page is on screen.

@@ -6,28 +6,12 @@
 #define WIFI_PASS ""
 #define TZ_INFO   "CST6CDT,M3.2.0,M11.1.0"  // US Central, POSIX TZ string
 
-// --- Desktop: LibreHardwareMonitor remote web server ---
-#define PC_HOST "192.168.1.20"
-#define PC_PORT 8085
+// --- Server Stats: the hub (HUB_URL below) polls the PC (LibreHardwareMonitor) and the NAS (Glances, the Unraid
+// API); their addresses, sensor IDs and the Unraid API key go in its hub.toml (docs/HUB.md). Names shown on the pages:
 #define PC_NAME "WINTERMUTE"
 #define PC_SUB  "i7-9700K / RTX 3090"
-// Sensor IDs from http://PC_HOST:8085/data.json ("SensorId" fields). docs/SETUP.md has a one-liner to list them.
-#define LHM_CPU_LOAD "/intelcpu/0/load/0"         // CPU Total
-#define LHM_CPU_TEMP "/intelcpu/0/temperature/8"  // CPU Package (index = core count on Intel)
-#define LHM_GPU_LOAD "/gpu-nvidia/0/load/7"       // D3D 3D, matches Task Manager. "/gpu-nvidia/0/load/0" = GPU Core (NVIDIA's busy-time, also counts CUDA)
-#define LHM_GPU_TEMP "/gpu-nvidia/0/temperature/0"
-#define LHM_RAM_LOAD "/ram/load/0"                // Memory
-
-// --- NAS: Glances container (CPU, RAM, temp, network) ---
-#define NAS_HOST "192.168.1.99"
-#define GLANCES_PORT 61208
 #define NAS_NAME "SAGA"
 #define NAS_SUB  "Ryzen 5 5600X / RTX 3080"
-#define NAS_IFACE "eth0"                  // physical NIC
-#define NAS_CPU_TEMP_LABEL "CPU"          // Glances sensor label: the board's CPU sensor (Tctl reads ~10 C higher). Fallback: first temp sensor
-
-// --- NAS: Unraid API (disk usage + temps without spinning disks up). Empty = disk panel off ---
-#define UNRAID_API_KEY ""
 
 // --- Display tuning ---
 #define GRAPH_MINUTES 15  // default graph window: 15 / 30 / 60. Changeable in settings
@@ -75,9 +59,9 @@
 #define JELLYFIN_URL "http://192.168.1.99:8096"
 #define JELLYFIN_KEY ""
 
-// --- Network app: the hub (docs/HUB.md), a container that polls the router and the Pi-holes for every panel ---
-// Its address and the panel_token from its hub.toml (the router and Pi-hole credentials live there, not here).
-// Empty HUB_URL = the Network app off.
+// --- The hub (docs/HUB.md): a container that polls the PC, the NAS, the router and the Pi-holes for every panel ---
+// Its address and the panel_token from its hub.toml (the sources' addresses and credentials live there, not here).
+// Empty HUB_URL = Server Stats and the Network app off.
 #define HUB_URL   "http://192.168.1.99:8787"
 #define HUB_TOKEN ""
 
