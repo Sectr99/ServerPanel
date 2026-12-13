@@ -16,7 +16,7 @@
 #include "sdcard.h"
 
 static constexpr int FRAMES = 10, STEP_MIN = 6;  // the past hour, a frame every 6 minutes
-static constexpr uint32_t REFRESH_MS = 5 * 60000, FRAME_MS = 1000, HOLD_MS = 3000;  // the latest frame holds longer
+static constexpr uint32_t REFRESH_MS = 5 * 60000, FRAME_MS[3] = {1600, 1000, 500}, HOLD_MS = 3000;  // the latest frame holds longer
 
 // What loop() asks for.
 struct View {
@@ -355,6 +355,32 @@ static void task(void*) {
   View loaded = {0, 0, -1};
   uint32_t nextFrameMs = 0, fetchedMs = 0, retryAt = 0, baseRetryAt = 0;
   bool timeIt = false;  // log how long the next composed frame takes (once per fetch)
+  // Hands loop() a picture: frame idx of n on the base map, or (f = nullptr) the map alone.
+  auto show = [&](int zi, const Frame* f, int idx, int n) {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (uiRadarCompose(pic, base[zi], f ? f->png : nullptr, f ? f->len : 0, &labels[zi])) {
+      picFresh = true;
+      picT = f ? f->t : 0;
+      picFrame = idx;
+      picFrames = n;
+    }
+    xSemaphoreGive(lock);
+  };
+
+  // The base map and labels for v from the card (2 x 1.1 MB), if saved there and recent.
+  auto cardBase = [&](int zi, const View& v) {
+    char basePath[96], labelPath[96];
+    cachePath(basePath, v, "base");
+    cachePath(labelPath, v, "labels");
+    const uint32_t t0 = millis();
+    if (!sdLoadSprite(basePath, base[zi], RADAR_W, RADAR_H, MAP_MAX_AGE) ||
+        !sdLoadSprite(labelPath, labels[zi], RADAR_W, RADAR_H, MAP_MAX_AGE)) return false;
+    baseOf[zi] = v;
+    logOut.printf("radar: base map for %.4f, %.4f at zoom %d from the card in %u ms\n", v.lat, v.lon, v.z,
+                  unsigned(millis() - t0));
+    return true;
+  };
+  bool preloaded = false;
 
   for (;;) {
     if (zipAsked && WiFi.status() == WL_CONNECTED) {
@@ -371,6 +397,13 @@ static void task(void*) {
       // connection that's false, but the TLS buffers stay allocated until stop().
       if (tlsHost.length()) { tlsHttp.end(); tlsNet.stop(); tlsHost = ""; }
       active = false;
+      // Once, 20 s after boot (past the busy start): the saved place's map from the card, so the radar opens on it
+      // at once. Reading it took 4-6 s, which used to be spent with the app open.
+      if (!preloaded && millis() > 20000 && sdReady() && (settings.radarLat || settings.radarLon)) {
+        preloaded = true;
+        const int zi = settings.radarZoom % N_RADAR_ZOOMS;
+        cardBase(zi, View{settings.radarLat, settings.radarLon, RADAR_ZOOMS[zi]});
+      }
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
@@ -393,16 +426,14 @@ static void task(void*) {
       cachePath(basePath, v, "base");
       cachePath(labelPath, v, "labels");
       const uint32_t t0 = millis();
-      if (sdLoadSprite(basePath, base[zi], RADAR_W, RADAR_H, MAP_MAX_AGE) &&
-          sdLoadSprite(labelPath, labels[zi], RADAR_W, RADAR_H, MAP_MAX_AGE)) {
-        baseOf[zi] = v;
-        logOut.printf("radar: base map for %.4f, %.4f at zoom %d from the card in %u ms\n", v.lat, v.lon, v.z,
-                      unsigned(millis() - t0));
+      if (cardBase(zi, v)) {
+        if (!nFrames) show(zi, nullptr, 0, 0);  // the map at once; the radar follows
       } else {
         logOut.printf("radar: base map for %.4f, %.4f at zoom %d\n", v.lat, v.lon, v.z);
         if (uiRadarLayer(base[zi], v.lat, v.lon, v.z, baseTile, 0x242424u) &&  // the map's land colour under gaps
             uiRadarLayer(labels[zi], v.lat, v.lon, v.z, labelTile, RADAR_CLEAR)) {
           baseOf[zi] = v;
+          if (!nFrames) show(zi, nullptr, 0, 0);
           if (sdSaveSprite(basePath, base[zi]) && sdSaveSprite(labelPath, labels[zi]))
             logOut.printf("radar: base map built and saved to the card in %u ms\n", unsigned(millis() - t0));
         } else {
@@ -419,7 +450,9 @@ static void task(void*) {
       time_t now = time(nullptr);
       bool clockOk = now > 1700000000;
       int count = clockOk ? FRAMES : 1, got = 0;
-      for (int k = 0; k < count; k++) {
+      bool ok[FRAMES] = {};
+      for (int j = 0; j < count; j++) {  // the newest first, shown at once; then the rest of the hour, oldest first
+        const int k = j == 0 ? count - 1 : j - 1;
         time_t t = now - (count - 1 - k) * STEP_MIN * 60;
         char when[40] = "";
         if (clockOk) strftime(when, sizeof when, "&TIME=%Y-%m-%dT%H:%M:00Z", gmtime(&t));
@@ -429,9 +462,16 @@ static void task(void*) {
                  "&REQUEST=GetMap&LAYERS=conus_bref_qcd&STYLES=&SRS=EPSG:3857&BBOX=%.1f,%.1f,%.1f,%.1f"
                  "&WIDTH=%d&HEIGHT=%d&FORMAT=image/png&TRANSPARENT=true%s",
                  minX, minY, maxX, maxY, RADAR_W, RADAR_H, when);
-        Frame& f = frames[got];
-        if (fetchTls(url, f.png, f.cap, f.len)) { f.t = clockOk ? t : 0; got++; }
+        Frame& f = frames[k];
+        if (fetchTls(url, f.png, f.cap, f.len)) {
+          f.t = clockOk ? t : 0;
+          ok[k] = true;
+          got++;
+          if (j == 0 && baseOf[zi] == v) show(zi, &f, 0, 1);
+        }
       }
+      for (int k = 0, to = 0; k < count; k++)  // close the gaps of failed frames, keeping the order
+        if (ok[k]) { if (k != to) std::swap(frames[k], frames[to]); to++; }
       if (got) {
         nFrames = got;
         shown = nFrames - 2;  // the next frame shown is the latest; the loop carries on from the oldest
@@ -462,7 +502,7 @@ static void task(void*) {
       }
       xSemaphoreGive(lock);
       if (timeIt) { timeIt = false; logOut.printf("radar: a frame composes in %u ms\n", unsigned(millis() - t0)); }
-      nextFrameMs = millis() + (shown == nFrames - 1 ? HOLD_MS : FRAME_MS);
+      nextFrameMs = millis() + (shown == nFrames - 1 ? HOLD_MS : FRAME_MS[settings.radarSpeed % 3]);  // Settings: loop speed
     }
     vTaskDelay(pdMS_TO_TICKS(50));
   }

@@ -327,6 +327,9 @@ static void loadSettings() {
   settings.startPage %= STATS_PAGES;
   settings.function %= FN_COUNT;
   settings.radarZoom %= N_RADAR_ZOOMS;
+  settings.radarSpeed %= 3;
+  for (uint8_t& t : settings.appTab) t %= 4;
+  if (!settings.netPauseMin) settings.netPauseMin = 5;
   settings.radarZip[sizeof settings.radarZip - 1] = settings.radarPlace[sizeof settings.radarPlace - 1] = 0;
 }
 
@@ -400,8 +403,8 @@ static bool startTouch() {
 // no touch has been seen for 80 ms, and is then classed as a tap (barely moved) or a swipe (mostly sideways).
 enum Gesture { GEST_NONE, GEST_TAP, GEST_SWIPE_LEFT, GEST_SWIPE_RIGHT, GEST_SWIPE_UP, GEST_DRAG };  // DRAG: neither
 
+static bool down = false;  // a finger is on the panel (the Speed tab holds its scroll redraws meanwhile)
 static Gesture readGesture(int& x, int& y, int& ex) {  // x, y: where it started; ex: where it ended
-  static bool down = false;
   static int sx, sy, lx, ly;
   static uint32_t t0, lastSeen, retryAt = 3000;
   if (!touchOk) {
@@ -696,7 +699,8 @@ void loop() {
   static time_t lastSec = 0;
   time_t sec = time(nullptr);
   bool tick = sec > 1700000000 ? sec != lastSec : now - lastTick >= 1000;
-  servicesWant(uiJellyfinWanted(), uiNetworkWanted(), uiNetDevicesWanted());
+  servicesWant(uiJellyfinWanted(), uiNetworkWanted(), uiNetDevicesWanted(), asleep ? -1 : uiNetSpeedWin(),
+               asleep ? -1 : uiNetQueryWin());
   bool posterNew = servicesPump();  // a Jellyfin poster arrived (Home shows the first stream's too)
   // The camera, the radar and Spotify each need a TLS connection (~35 KB of internal RAM) on top of the printer's MQTT
   // one; three at once ran the RAM out and wedged the link to the Wi-Fi co-processor until a reboot. So they take
@@ -730,12 +734,35 @@ void loop() {
   seenFetch = fetched; seenPrinter = reported; seenMin = minute;
   if (tap) followAt = now + 200;  // a tapped key is highlighted until the next frame: draw again to clear it
   bool follow = followAt && int32_t(now - followAt) >= 0;
-  bool draw = tap || posterNew || follow || (pending && now - lastDraw >= 900);
+  // The Speed tab's chart scrolls smoothly: 5 frames a second while it shows (it moves ~3 px a second). A frame takes
+  // ~70 ms, longer than the 80 ms gap that ends a gesture, so none while a finger is down.
+  const bool scroll = uiNetSpeedWin() == 0 && !asleep && !down && now - lastDraw >= 200;
+  bool draw = tap || posterNew || follow || scroll || (pending && now - lastDraw >= 900);
   if (!draw && !tick) { delay(20); return; }
 
   portENTER_CRITICAL(&mux); d = shared; portEXIT_CRITICAL(&mux);
   printerRead(d.pr);  // kept apart from shared: the fetch task writes all of shared back after each round
   servicesRead(d.jf, d.net);
+  {  // the 5-minute chart slides toward its next point: the hub reads every 5 s and the panel fetches 1.5 s after,
+     // both timed by the hub's clock
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    const double t = tv.tv_sec + tv.tv_usec / 1e6 + d.net.liveSkew - d.net.liveEnd - 1.5;  // by the hub's clock
+    d.net.livePhase = d.net.liveEnd && d.net.liveStep == 5 ? std::min(1.0, std::max(0.0, t / 5)) : 0;
+  }
+  {  // a print finishing or failing wakes the screen onto the printer (setting), but not at night
+    static char prev[sizeof d.pr.state] = "";
+    const bool ended = *prev && strcmp(prev, d.pr.state) && (!strcmp(d.pr.state, "FINISH") || !strcmp(d.pr.state, "FAILED"));
+    snprintf(prev, sizeof prev, "%s", d.pr.state);
+    struct tm t;
+    if (ended && settings.printWake && !isNight(getLocalTime(&t, 0) ? &t : nullptr)) {
+      logOut.printf("printer: print %s, waking the screen\n", d.pr.state);
+      lastTouch = lastFlip = now;
+      asleep = false;
+      uiShowApp(FN_PRINTER);
+      draw = true;
+    }
+  }
   auto fresh = [&](uint32_t t, uint32_t maxAge) { return t && now - t < maxAge; };
   Status s{fresh(d.pcOk, 15000), fresh(d.nasOk, 15000), fresh(d.unraidOk, 90000), fresh(d.dockerOk, 45000),
            WiFi.status() == WL_CONNECTED, d.jf.known, d.net.piKnown, d.net.routerKnown, printerUp(), printerCamUp(), radarUp(),
@@ -770,7 +797,7 @@ void loop() {
       if (photoMin != -2) { photoMin = -2; ledcWrite(BL_PIN, 0); }
     } else if (const int m = clock ? clock->tm_min : int(now / 60000); m != photoMin) {
       photoMin = m;
-      if (uiPhoto(clock)) { present(); ledcWrite(BL_PIN, settings.brightness); }
+      if (settings.photoFrame && uiPhoto(clock)) { present(); ledcWrite(BL_PIN, settings.brightness); }
       else ledcWrite(BL_PIN, 0);
     }
     return;

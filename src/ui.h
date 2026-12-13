@@ -49,6 +49,8 @@ bool uiJellyfinWanted();       // the Jellyfin app is showing (the task fetches 
 
 // Network app: Pi-hole 6 (queries, blocking, its 24 h history, top lists) and the router's SOAP interface (devices,
 // the traffic meter), both polled by services.cpp.
+constexpr int NET_LIVE = 168;  // the Speed chart's points, the longest window: 7 d of 1 h (5 min: 61 x 5 s)
+constexpr uint16_t NET_NONE = 0xFFFF;  // a chart slot with no reading (the hub wasn't running)
 constexpr int NET_HIST = 144, NET_TOP = 5, NET_DEVS = 40;  // 144 x 10 min = 24 h
 struct NetDev { char name[32], ip[16], link[8]; int8_t signal; int queries; };  // link: "5GHz", "2.4GHz", "wired"
 struct NetTop { char name[40]; int count; };
@@ -59,17 +61,28 @@ struct NetStats {
   float pctBlocked = NAN;
   bool blocking = true;
   int pausedS = 0;             // seconds left of a pause; 0 = blocking or off without a timer
-  int nHist = 0;
+  int nHist = 0, histSlotMin = 10, histWin = -1;  // the queries graph: slots, their length, its window (0 1 h, 1 12 h, 2 24 h)
   uint16_t histTotal[NET_HIST], histBlocked[NET_HIST];  // oldest first
   int nTopBlocked = 0, nTopClients = 0;
   NetTop topBlocked[NET_TOP], topClients[NET_TOP];
   bool routerKnown = false;
   float todayDownMB = NAN, todayUpMB = NAN, downBps = NAN, upBps = NAN;  // rates: from the traffic meter's change
+  int nLive = 0;               // the Speed tab's chart from the hub, oldest first, in 100 kb/s
+  uint16_t liveDown[NET_LIVE], liveUp[NET_LIVE];  // (0.1 Mb/s: the readings move in 0.8 Mb/s steps anyway)
+  int routerCpu = -1, routerMem = -1;  // %, from GetSystemInfo while the Speed tab shows
+  int liveStep = 5, liveWin = 0;  // seconds between its points; the window it is (0 5 min, 1 1 h, 2 24 h, 3 7 d)
+  uint32_t liveEnd = 0;  // unix time of its newest point, by the hub's clock
+  float liveSkew = 0;    // the hub's clock minus the panel's, seconds (measured at each chart fetch)
+  float livePeak = NAN;  // the window's peak download, bit/s
+  float livePhase = 0;   // set by loop() before drawing: how far (0..1) the chart has slid toward the next reading
   int nDevs = 0, nWifi = 0, nWired = 0;
   NetDev dev[NET_DEVS];        // most DNS queries first
   char piError[48] = "", routerError[48] = "";
 };
 bool uiNetworkWanted();        // the Network app is showing (Pi-hole is polled faster then)
+bool uiNetSpeedWanted();       // the Network app's Speed tab is showing
+int uiNetSpeedWin();          // its chart window (0 5 min, 1 1 h, 2 24 h, 3 7 d) while it shows, else -1
+int uiNetQueryWin();          // the Overview's queries graph window (0 1 h, 1 12 h, 2 24 h) while it shows, else -1
 bool uiNetDevicesWanted();     // the Network app's Devices tab is showing (the task polls the device list then)
 int uiTakeNetPause();          // once after the pause button: seconds to pause blocking for, 0 = resume; else -1
 
@@ -124,7 +137,13 @@ struct Settings {
   char radarPlace[28];
   float radarLat, radarLon;
   uint8_t radarZoom;              // index into RADAR_ZOOMS
+  uint8_t appTab[8];              // the dock tab each app opens on, by Function (Jellyfin: 2 = Auto, see JF_TAB_AUTO)
+  uint8_t netPauseMin;            // the Network app's pause button, minutes
+  uint8_t radarSpeed;             // radar loop: 0 slow, 1 normal, 2 fast
+  uint8_t photoFrame;             // asleep: show the card's photos (1) or go dark (0)
+  uint8_t printWake;              // wake onto the Printer app when a print finishes or fails (not at night)
 };
+constexpr uint8_t JF_TAB_AUTO = 2;  // Jellyfin opens on Now playing while something plays, else Recently added
 // Saved in settings by number: only append. All but FN_LAUNCHER double as app ids. Jellyfin and Network took over the
 // numbers of the macro pad (1) and the Stream Deck (3), so a panel that opened to one of those opens to its successor.
 enum Function : uint8_t { FN_STATS, FN_JELLYFIN, FN_LAUNCHER, FN_NETWORK, FN_RADAR, FN_SPOTIFY, FN_PRINTER, FN_COUNT };
@@ -149,6 +168,7 @@ void uiNextPage();           // for timed rotation (PAGE_SECONDS)
 void uiShowPage(Page p);     // jump straight to a page, closing any detail view; PAGE_COUNT = the launcher
 void uiShowLauncher();       // home screen (swipe up): a tile per app
 void uiHome();               // the panel's Function (settings): at start-up and on waking
+void uiShowApp(uint8_t fn);  // open an app on its usual tab (main.cpp: the printer when a print ends)
 
 // Printer camera. uiCamDecode decodes a JPEG at exactly half size into dst; it touches nothing else, so the camera
 // task calls it, keeping the decode off loop()'s task. uiCamFrame then copies that picture in (call it from the

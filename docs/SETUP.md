@@ -53,10 +53,12 @@ The Jellyfin app shows who's watching what (direct play or transcoding, with pro
 1. In Jellyfin's **Dashboard > API Keys**, add a key named "ServerPanel".
 2. Set `JELLYFIN_URL` (e.g. `http://<nas>:8096`) and `JELLYFIN_KEY` in `src/config.h`.
 
-## Network (optional): Pi-hole and a Netgear router
-The Network app's **Overview** tab reads Pi-hole 6; its **Devices** tab reads a Netgear router. Either half works without the other.
-1. Pi-hole: in **Settings > Web interface / API**, configure an app password. Set `PIHOLE_URL` (the address you open the admin page at, without `/admin`) and `PIHOLE_PASSWORD` to it. A Pi-hole without a password needs only the URL. A second Pi-hole goes in `PIHOLE2_URL` / `PIHOLE2_PASSWORD`: the panel adds the two together (queries, blocked, the 24 h graph, top lists) and the pause button pauses both.
-2. Router: set `ROUTER_HOST` and `ROUTER_PASSWORD` (the admin password). It uses the router's local SOAP interface over HTTPS, the one Home Assistant's Netgear integration uses; tested on an MR80. The current speed comes from the router's traffic meter, which must be on (**Advanced > Advanced Setup > Traffic Meter**). Per-device traffic would need Dynamic QoS, which slows many Netgear routers, so the panel doesn't use it.
+## Network (optional): the hub, for Pi-hole and a Netgear router
+The Network app (Pi-hole on **Overview**, the router on **Devices** and **Speed**) reads the **hub**: a small Docker container that polls Pi-hole 6 and a Netgear router once for every panel, keeps their history, and holds their credentials, so the panels need only its address and one token. Details: [HUB.md](HUB.md).
+1. Pi-hole: in **Settings > Web interface / API**, configure an app password. Router: the admin password; it uses the router's local SOAP interface over HTTPS (the one Home Assistant's Netgear integration uses; tested on an MR80), and the speed comes from its traffic meter, which must be on (**Advanced > Advanced Setup > Traffic Meter**). Per-device traffic would need Dynamic QoS, which slows many Netgear routers, so it isn't used.
+2. On Unraid, **Docker > Add Container**, Advanced View: Name `serverpanel-hub`, Repository `ghcr.io/sectr99/serverpanel-hub:latest`, Network Type Bridge, Extra Parameters `--read-only --tmpfs /tmp:size=16m --cap-drop=ALL --security-opt=no-new-privileges`; add a Port (8787 to 8787, TCP) and a Path (`/config` to `/mnt/user/appdata/serverpanel-hub`, read/write). Before applying, create the folder for the container's user in the Unraid terminal: `mkdir -p /mnt/user/appdata/serverpanel-hub && chown 99:100 /mnt/user/appdata/serverpanel-hub`. (Or copy `hub/serverpanel-hub.xml` to `/boot/config/plugins/dockerMan/templates-user/` and pick it as the template.)
+3. Apply. The first start writes `hub.toml` there and stops. Fill it in: `panel_token` (`openssl rand -base64 24`), the router's address and password, and one `[[pihole]]` block per Pi-hole (their numbers are added together and the pause button pauses all). Start the container again; `http://NAS_IP:8787/api/v1/health` lists each source as up.
+4. In `config.h` set `HUB_URL` (`http://NAS_IP:8787`) and `HUB_TOKEN` (the `panel_token`).
 
 ## 3. Flash the panel
 1. Copy `src/config.example.h` to `src/config.h` and fill it in: Wi-Fi (2.4 GHz), IPs, sensor IDs, API key, printer. Copy `ota.example.ini` to `ota.ini` and set an OTA password. Both copies are git-ignored, so your secrets stay out of the repository. Give the PC and NAS DHCP reservations.
@@ -69,7 +71,7 @@ The Network app's **Overview** tab reads Pi-hole 6; its **Devices** tab reads a 
 3. After that, flash over Wi-Fi: reserve an IP for the panel in the router, set it and the OTA password in `platformio.ini` under `[ota]`, then run `pio run -e p4-ota -t upload`. Changes to `partitions.csv` still need USB.
 
 ## Settings
-Tap the gear in the header for Function, brightness, screen sleep, auto-rotate, start page (any of the five), graph window (15/30/60 min), 12/24 h clock and night mode, plus a status view of Wi-Fi and every data source. Changes are saved on the board. The matching values in `src/config.h` are only first-boot defaults.
+Tap the gear in the header. The menu on the left has **Display** (what the panel opens to, brightness, screen sleep, photos while asleep, 12/24 h clock), **Night** (hours and brightness), a page for each app (the tab it opens on, plus the Server Stats graph window and tab rotation, waking when a print ends, the radar's location, zoom and loop speed, the Pi-hole pause length) and **About** (Wi-Fi, IP, uptime, memory, firmware build, restart). Changes are saved on the board. The matching values in `src/config.h` are only first-boot defaults.
 
 Only in `src/config.h`:
 - `TOUCH_FLIP_X` / `TOUCH_FLIP_Y`: this board's touch panel is mounted 180° from the display, so both are `1`.

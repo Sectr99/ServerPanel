@@ -405,10 +405,13 @@ static bool dropOpen = false;   // settings: Function dropdown list showing
 static bool radarSheet = false; // weather radar: the location sheet is open
 static uint8_t spSheet = 0;     // spotify: 0 the player, or the library or devices sheet (SPU_LIBRARY, SPU_DEVICES)
 static int8_t radarAlert = -1;  // weather radar: the alert sheet shows this alert; -1 = closed
-static uint8_t jfTab = 0, netTab = 0, netPage = 0;  // tabs: Now playing / Recently added; Overview / Devices
+static uint8_t jfTab = 0, netTab = 0, netPage = 0;  // tabs: Now playing / Recently added; Overview / Devices / Speed
 static int netPauseReq = -1;
 static bool netBlocking = true;  // as last drawn: what the pause button does
-enum : uint8_t { NET_PAUSE, NET_PAGE };  // ACT_NET
+static int netWin = 0;           // the Speed chart's window: 0 5 min, 1 1 h, 2 24 h, 3 7 d
+static int netQWin = 1;          // the Overview's queries graph: 0 1 h, 1 12 h, 2 24 h
+enum : uint8_t { NET_PAUSE, NET_PAGE, NET_WIN, NET_QWIN = NET_WIN + 4 };  // ACT_NET; + 0..3: the Speed chart's window,
+                                                                          // NET_QWIN + 0..2: the queries graph's
 static uint8_t detailGauge = 0;
 static char detailName[28] = "";
 
@@ -419,9 +422,24 @@ void uiShowPage(Page p) {  // PAGE_COUNT = launcher; PAGE_PRINTER = the printer 
   detail = DET_NONE;
 }
 void uiShowLauncher() { home = true; detail = DET_NONE; }
+static bool jfPlaying = false;  // as last drawn: Jellyfin's Auto tab opens on Now playing only then
+// An app opens on its main screen (no sheet left open from last time), on the tab its settings page picked.
+static void openApp(uint8_t fn) {
+  home = false;
+  app = fn;
+  radarSheet = false;
+  radarAlert = -1;
+  const uint8_t* t = settings.appTab;
+  spSheet = t[FN_SPOTIFY] == 1 ? 102 : t[FN_SPOTIFY] == 2 ? 103 : 0;  // SPU_LIBRARY, SPU_DEVICES
+  prTab = t[FN_PRINTER] % PR_TABS;
+  jfTab = t[FN_JELLYFIN] == JF_TAB_AUTO ? !jfPlaying : t[FN_JELLYFIN] & 1;
+  netTab = t[FN_NETWORK] % 3;
+  netPage = 0;
+}
+void uiShowApp(uint8_t fn) { detail = DET_NONE; openApp(fn); }
 static void openFunction() {  // switch to the Function's app (or the launcher), leaving any detail view as is
   home = settings.function == FN_LAUNCHER;
-  if (!home) app = settings.function;
+  if (!home) openApp(settings.function);
 }
 void uiHome() { detail = DET_NONE; page = Page(settings.startPage); openFunction(); }
 void uiNextPage() { if (detail == DET_NONE && !home && app == FN_STATS) page = Page((page + 1) % STATS_PAGES); }
@@ -436,7 +454,7 @@ void uiSwipe(int dir) {  // +1 = next page, -1 = previous; in a detail view any 
   }
   if (!home && app == FN_PRINTER) { prTab = (prTab + PR_TABS + dir) % PR_TABS; return; }
   if (!home && app == FN_JELLYFIN) { jfTab ^= 1; return; }  // two tabs each: either way is the other one
-  if (!home && app == FN_NETWORK) { netTab ^= 1; netPage = 0; return; }
+  if (!home && app == FN_NETWORK) { netTab = (netTab + 3 + dir) % 3; netPage = 0; return; }
   if (home || app != FN_STATS) return;
   page = Page((page + STATS_PAGES + dir) % STATS_PAGES);
 }
@@ -471,19 +489,13 @@ void uiTap(int x, int y) {
       case ACT_CTR: detail = DET_CTR; snprintf(detailName, sizeof detailName, "%s", t.name); return;
       case ACT_SETTINGS: detail = DET_SETTINGS; dropOpen = false; return;
       case ACT_SET: return;
-      case ACT_APP:  // an app opens on its main screen, not on a sheet left open last time
-        home = false;
-        app = t.arg;
-        radarSheet = false;
-        radarAlert = -1;
-        spSheet = 0;
-        prTab = PR_LIVE;
-        jfTab = netTab = netPage = 0;
-        return;
+      case ACT_APP: openApp(t.arg); return;
       case ACT_JFTAB: jfTab = t.arg; return;
       case ACT_NETTAB: netTab = t.arg; netPage = 0; return;
       case ACT_NET:
-        if (t.arg == NET_PAUSE) netPauseReq = netBlocking ? 300 : 0;
+        if (t.arg == NET_PAUSE) netPauseReq = netBlocking ? settings.netPauseMin * 60 : 0;
+        else if (t.arg >= NET_QWIN) netQWin = t.arg - NET_QWIN;
+        else if (t.arg >= NET_WIN) netWin = t.arg - NET_WIN;
         else netPage++;
         return;
       case ACT_CAM: detail = DET_CAMERA; return;
@@ -1812,18 +1824,29 @@ static bool drawDetail(const Status& s, const tm* clock) {
 
 // ---------- settings: runtime-adjustable, saved to flash by main.cpp ----------
 Settings settings = {1, BL_DAY, SLEEP_MINUTES, NIGHT_ON, NIGHT_FROM, NIGHT_TO, BL_NIGHT, PAGE_SECONDS, CLOCK_24H,
-                      GRAPH_MINUTES, START_PAGE, PANEL_FUNCTION, RADAR_ZIP, RADAR_PLACE, RADAR_LAT, RADAR_LON, 0};
+                      GRAPH_MINUTES, START_PAGE, PANEL_FUNCTION, RADAR_ZIP, RADAR_PLACE, RADAR_LAT, RADAR_LON, 0,
+                      {}, 5, 1, 1, 1};
 
 enum Op : uint8_t {
   OP_BACK, OP_BRIGHT_DN, OP_BRIGHT_UP, OP_NBRIGHT_DN, OP_NBRIGHT_UP, OP_NFROM_DN, OP_NFROM_UP, OP_NTO_DN, OP_NTO_UP,
-  OP_NIGHT, OP_RESTART, OP_FUNC_OPEN,
-  OP_SLEEP = 32,  // + option index
-  OP_ROT = 40,    // + option index
-  OP_CLOCK = 48,  // + 0 (12 h) / 1 (24 h)
-  OP_GRAPH = 56,  // + option index
-  OP_START = 64,  // + page
-  OP_FUNC = 72,   // + Function (dropdown list entries; keep last)
+  OP_NIGHT, OP_RESTART, OP_FUNC_OPEN, OP_RADAR_LOC, OP_PRINT_WAKE, OP_PHOTO,
+  OP_SECTION = 16,  // + section (the menu on the left)
+  OP_SLEEP = 32,    // + option index
+  OP_ROT = 40,      // + option index
+  OP_CLOCK = 48,    // + 0 (12 h) / 1 (24 h)
+  OP_GRAPH = 56,    // + option index
+  OP_START = 64,    // + page
+  OP_TAB = 80,      // + Function * 4 + tab: the tab an app opens on
+  OP_NET_PAUSE = 120,  // + option index
+  OP_RSPEED = 128,  // + speed
+  OP_RZOOM = 136,   // + zoom
+  OP_FUNC = 200,    // + Function (dropdown list entries; keep last)
 };
+// The settings menu: general sections, a page per app, About.
+enum : uint8_t { SEC_DISPLAY, SEC_NIGHT, SEC_STATS, SEC_PRINTER, SEC_RADAR, SEC_SPOTIFY, SEC_JELLYFIN, SEC_NETWORK, SEC_ABOUT,
+                 SEC_COUNT };
+static uint8_t section = SEC_DISPLAY;
+static const uint8_t NET_PAUSE_OPTS[] = {1, 5, 30, 60};
 static bool isDropOption(uint8_t op) { return op >= OP_FUNC; }
 static const uint8_t SLEEP_OPTS[] = {0, 5, 10, 30, 60}, ROT_OPTS[] = {0, 15, 30, 60}, GRAPH_OPTS[] = {15, 30, 60, GRAPH_6H, GRAPH_24H, GRAPH_7D};
 static bool settingsChanged = false, restartArmed = false, restartNow = false;
@@ -1852,6 +1875,9 @@ static void applyOp(uint8_t op) {
     case OP_NTO_UP: settings.nightTo = (settings.nightTo + 1) % 24; break;
     case OP_NIGHT: settings.nightOn = !settings.nightOn; break;
     case OP_FUNC_OPEN: dropOpen = !dropOpen; return;
+    case OP_RADAR_LOC: detail = DET_NONE; openApp(FN_RADAR); radarSheet = true; return;  // the radar's ZIP sheet
+    case OP_PRINT_WAKE: settings.printWake = !settings.printWake; break;
+    case OP_PHOTO: settings.photoFrame = !settings.photoFrame; break;
     case OP_RESTART:  // two taps, so a stray touch can't reboot the panel
       if (restartArmed) restartNow = true;
       restartArmed = true;
@@ -1861,13 +1887,18 @@ static void applyOp(uint8_t op) {
         settings.function = op - OP_FUNC;
         dropOpen = false;
         openFunction();
-      } else if (op >= OP_START) settings.startPage = op - OP_START;
+      } else if (op >= OP_RZOOM) settings.radarZoom = op - OP_RZOOM;
+      else if (op >= OP_RSPEED) settings.radarSpeed = op - OP_RSPEED;
+      else if (op >= OP_NET_PAUSE) settings.netPauseMin = NET_PAUSE_OPTS[op - OP_NET_PAUSE];
+      else if (op >= OP_TAB) settings.appTab[(op - OP_TAB) / 4] = (op - OP_TAB) % 4;
+      else if (op >= OP_START) settings.startPage = op - OP_START;
       else if (op >= OP_GRAPH) {
         settings.graphMin = GRAPH_OPTS[op - OP_GRAPH];
         if (shortMin() != std::min(graphMinutes(before.graphMin), 60)) clearHistory();
       } else if (op >= OP_CLOCK) settings.clock24 = op - OP_CLOCK;
       else if (op >= OP_ROT) settings.rotateSec = ROT_OPTS[op - OP_ROT];
       else if (op >= OP_SLEEP) settings.sleepMin = SLEEP_OPTS[op - OP_SLEEP];
+      else if (op >= OP_SECTION) { section = op - OP_SECTION; dropOpen = false; return; }
   }
   settingsChanged |= memcmp(&before, &settings, sizeof settings) != 0;
 }
@@ -1927,141 +1958,219 @@ static void fmtAge(char* buf, size_t n, uint32_t s) {
   else snprintf(buf, n, "%u h ago", unsigned(s / 3600));
 }
 
-static void drawSettings(const Status& st, const tm* clock, const SysInfo& sys) {
+static void drawSettings(const Data& d, const Status& st, const tm* clock, const SysInfo& sys) {
   background(C_BLUE, 0.10f, "settings");
   statusBar(clock, st.wifi, "", C_BLUE, "Settings", "saved automatically", 0, true, nullptr, true);
   char buf[48];
 
-  // ---- left: display controls, a row each ----
-  const int lw = 600, lx = M, rx = lx + lw - 22, rowH = 57;
+  // ---- the menu: a pill per section, like the dock's tabs ----
+  static const char* const secL[SEC_COUNT] = {"Display", "Night", "Server Stats", "Printer", "Weather Radar", "Spotify",
+                                              "Jellyfin", "Network", "About"};
+  const int mw = 210, ih = 48;
+  for (int i = 0; i < SEC_COUNT; i++) {
+    const int y = TOP + i * (ih + 6);
+    const bool on = i == section;
+    if (on) {
+      spr.fillSmoothRoundRect(M, y, mw, ih, ih / 2, C_BLUE);
+      spr.fillSmoothCircle(M + 21, y + ih / 2, 3, C_CYAN);
+    }
+    if (i == SEC_STATS) spr.drawFastHLine(M + 18, y - 4, mw - 36, C_GRID);  // general above, apps below, About last
+    if (i == SEC_ABOUT) spr.drawFastHLine(M + 18, y - 4, mw - 36, C_GRID);
+    text(M + 36, y + ih / 2, upcase(buf, sizeof buf, secL[i]), F_LABEL, on ? C_TEXT : C_MUTED, middle_left);
+    hit(M, y - 3, mw, ih + 6, ACT_SET, OP_SECTION + i);
+  }
+
+  // ---- the section's rows ----
+  const int lx = M + mw + 12, lw = W - M - lx, rx = lx + lw - 22, rowH = 58;
   card(lx, TOP, lw, BOTTOM - TOP);
   int cy = TOP + 6 + rowH / 2, row = 0;
-  auto rowLabel = [&](const char* icon, const char* s, bool dim = false) {
-    (void)icon;
+  auto rowLabel = [&](const char* s, bool dim = false) {
     if (row++) spr.drawFastHLine(lx + 22, cy - rowH / 2, lw - 44, C_GRID);
     text(lx + 22, cy, s, F_BODY, dim ? C_MUTED : C_TEXT, middle_left);
   };
   auto next = [&]() { cy += rowH; };
-
-  rowLabel(ICON_LIGHT_MODE_FILL, "Brightness");
-  snprintf(buf, sizeof buf, "%d%%", toPct(settings.brightness));
-  stepper(rx, cy, buf, OP_BRIGHT_DN, OP_BRIGHT_UP, false);
-  next();
-
-  static const char* const sleepL[] = {"Off", "5", "10", "30", "60"};
-  rowLabel(ICON_BEDTIME_FILL, "Screen sleep (min)");
+  auto info = [&](const char* k, const char* v, uint32_t vc) {  // a read-only row
+    rowLabel(k, true);
+    text(rx, cy, v, F_MONO, vc, middle_right);
+    next();
+  };
+  auto note = [&](const char* s) {  // a line of explanation under the rows
+    text(lx + 22, cy - rowH / 2 + 18, s, F_SMALL, C_MUTED, middle_left);
+    cy += 30;
+  };
+  auto tabRow = [&](uint8_t fn, const char* const* labels, int n, int sw = 110) {
+    rowLabel("Opens on");
+    segmented(rx, cy, labels, n, settings.appTab[fn] % n, OP_TAB + fn * 4, sw);
+    next();
+  };
   int sel = 0;
-  for (int i = 0; i < 5; i++) if (SLEEP_OPTS[i] == settings.sleepMin) sel = i;
-  segmented(rx, cy, sleepL, 5, sel, OP_SLEEP, 56);
-  next();
-
-  static const char* const rotL[] = {"Off", "15", "30", "60"};
-  rowLabel(ICON_AUTORENEW_FILL, "Auto-rotate pages (s)");
-  sel = 0;
-  for (int i = 0; i < 4; i++) if (ROT_OPTS[i] == settings.rotateSec) sel = i;
-  segmented(rx, cy, rotL, 4, sel, OP_ROT, 56);
-  next();
-
-  static const char* const startL[STATS_PAGES] = {"PC", "NAS", "Disks", "Docker"};  // index = startPage
-  rowLabel(ICON_HOME_FILL, "Stats start page");
-  segmented(rx, cy, startL, STATS_PAGES, settings.startPage, OP_START, 70);
-  next();
-
-  static const char* const graphL[] = {"15m", "30m", "1h", "6h", "24h", "7d"};
-  rowLabel(ICON_SHOW_CHART_FILL, "Graph window");
-  sel = 0;
-  for (int i = 0; i < 6; i++) if (GRAPH_OPTS[i] == settings.graphMin) sel = i;
-  segmented(rx, cy, graphL, 6, sel, OP_GRAPH, 56);
-  next();
-
-  static const char* const clockL[] = {"12 h", "24 h"};
-  rowLabel(ICON_SCHEDULE_FILL, "Clock");
-  segmented(rx, cy, clockL, 2, settings.clock24, OP_CLOCK, 70);
-  next();
-
-  rowLabel(ICON_DARK_MODE_FILL, "Night mode");
-  toggle(rx, cy, settings.nightOn, OP_NIGHT);
-  next();
-
-  const bool dim = !settings.nightOn;  // night rows stay editable, just quieter while night mode is off
-  rowLabel(ICON_NIGHTS_STAY_FILL, "Night hours", dim);  // start and end share a row: "10 PM  to  7 AM"
-  fmtHour(buf, sizeof buf, settings.nightTo);
-  int left = stepper(rx, cy, buf, OP_NTO_DN, OP_NTO_UP, dim, 84);
-  label(left - 14, cy, "to", C_MUTED, middle_center);
-  fmtHour(buf, sizeof buf, settings.nightFrom);
-  stepper(left - 28, cy, buf, OP_NFROM_DN, OP_NFROM_UP, dim, 84);
-  next();
-
-  rowLabel(ICON_BRIGHTNESS_LOW_FILL, "Night brightness", dim);
-  snprintf(buf, sizeof buf, "%d%%", toPct(settings.nightBright));
-  stepper(rx, cy, buf, OP_NBRIGHT_DN, OP_NBRIGHT_UP, dim);
-
-  // ---- right: the panel's Function, status, data sources, restart ----
-  const int sx = lx + lw + 12, sw = BODY_W - lw - 12, srx = sx + sw - 22;
-  card(sx, TOP, sw, BOTTOM - TOP);
-  // Function: a dropdown, so more can be added without crowding the row. Its list is drawn last, on top.
   static const char* const fnL[FN_COUNT] = {"Server Stats", "Jellyfin", "Home", "Network", "Weather Radar",
                                             "Spotify", "Printer"};
-  const int dw = 200, dh = 44, dx = srx - dw, dy = TOP + 18;
-  text(sx + 22, dy + dh / 2, "Opens to", F_BODY, C_TEXT, middle_left);
-  spr.fillSmoothRoundRect(dx, dy, dw, dh, 10, C_LINE);
-  spr.fillSmoothRoundRect(dx + 1, dy + 1, dw - 2, dh - 2, 9, C_BLUE);
-  text(dx + 16, dy + dh / 2, fnL[settings.function], F_BODY, C_TEXT, middle_left);
-  text(dx + dw - 22, dy + dh / 2, dropOpen ? ICON_EXPAND_LESS : ICON_EXPAND_MORE, I_S, C_MUTED, middle_center);
-  hit(dx, dy, dw, dh, ACT_SET, OP_FUNC_OPEN);
+  const int dw = 220, dh = 44, dx = rx - dw, dy = TOP + 6 + rowH / 2 - dh / 2;
 
-  int y = TOP + 88;
-  label(sx + 22, y, "Status", C_MUTED);
-  y += 30;
-  auto row2 = [&](const char* icon, const char* k, const char* v, uint32_t vc) {
-    (void)icon;
-    text(sx + 22, y, k, F_BODY, C_MUTED, middle_left);
-    text(srx, y, v, F_MONO, vc, middle_right);
-    y += 32;
-  };
-  if (st.wifi) {
-    const char* q = sys.rssi > -60 ? "excellent" : sys.rssi > -70 ? "good" : sys.rssi > -80 ? "fair" : "weak";
-    snprintf(buf, sizeof buf, "%s, %d dBm", q, sys.rssi);
-    row2(ICON_WIFI, "Wi-Fi", buf, sys.rssi > -80 ? C_TEXT : C_AMBER);
-    row2(ICON_LAN, "IP address", sys.ip, C_TEXT);
-  } else {
-    row2(ICON_WIFI, "Wi-Fi", "connecting...", C_AMBER);
+  switch (section) {
+    case SEC_DISPLAY: {
+      rowLabel("Opens to");  // a dropdown; its list is drawn last, on top
+      spr.fillSmoothRoundRect(dx, dy, dw, dh, 10, C_LINE);
+      spr.fillSmoothRoundRect(dx + 1, dy + 1, dw - 2, dh - 2, 9, C_BLUE);
+      text(dx + 16, dy + dh / 2, fnL[settings.function], F_BODY, C_TEXT, middle_left);
+      text(dx + dw - 22, dy + dh / 2, dropOpen ? ICON_EXPAND_LESS : ICON_EXPAND_MORE, I_S, C_MUTED, middle_center);
+      hit(dx, dy, dw, dh, ACT_SET, OP_FUNC_OPEN);
+      next();
+      rowLabel("Brightness");
+      snprintf(buf, sizeof buf, "%d%%", toPct(settings.brightness));
+      stepper(rx, cy, buf, OP_BRIGHT_DN, OP_BRIGHT_UP, false);
+      next();
+      static const char* const sleepL[] = {"Off", "5", "10", "30", "60"};
+      rowLabel("Screen sleep (min)");
+      for (int i = 0; i < 5; i++) if (SLEEP_OPTS[i] == settings.sleepMin) sel = i;
+      segmented(rx, cy, sleepL, 5, sel, OP_SLEEP, 62);
+      next();
+      rowLabel("Photos while asleep", !settings.sleepMin);
+      toggle(rx, cy, settings.photoFrame, OP_PHOTO);
+      next();
+      static const char* const clockL[] = {"12 h", "24 h"};
+      rowLabel("Clock");
+      segmented(rx, cy, clockL, 2, settings.clock24, OP_CLOCK, 80);
+      next();
+      note("Opens to: where the panel starts and wakes. Photos come from the card's /photos folder.");
+      break;
+    }
+    case SEC_NIGHT: {
+      rowLabel("Night mode");
+      toggle(rx, cy, settings.nightOn, OP_NIGHT);
+      next();
+      const bool dim = !settings.nightOn;  // night rows stay editable, just quieter while night mode is off
+      rowLabel("Night hours", dim);  // start and end share a row: "10 PM  to  7 AM"
+      fmtHour(buf, sizeof buf, settings.nightTo);
+      int left = stepper(rx, cy, buf, OP_NTO_DN, OP_NTO_UP, dim, 84);
+      label(left - 14, cy, "to", C_MUTED, middle_center);
+      fmtHour(buf, sizeof buf, settings.nightFrom);
+      stepper(left - 28, cy, buf, OP_NFROM_DN, OP_NFROM_UP, dim, 84);
+      next();
+      rowLabel("Night brightness", dim);
+      snprintf(buf, sizeof buf, "%d%%", toPct(settings.nightBright));
+      stepper(rx, cy, buf, OP_NBRIGHT_DN, OP_NBRIGHT_UP, dim);
+      next();
+      note("A dimmer palette and backlight between these hours; a sleeping screen stays dark.");
+      break;
+    }
+    case SEC_STATS: {
+      static const char* const startL[STATS_PAGES] = {"Desktop", "NAS", "Storage", "Docker"};  // index = startPage
+      rowLabel("Opens on");
+      segmented(rx, cy, startL, STATS_PAGES, settings.startPage, OP_START, 96);
+      next();
+      static const char* const graphL[] = {"15m", "30m", "1h", "6h", "24h", "7d"};
+      rowLabel("Graph window");
+      for (int i = 0; i < 6; i++) if (GRAPH_OPTS[i] == settings.graphMin) sel = i;
+      segmented(rx, cy, graphL, 6, sel, OP_GRAPH, 62);
+      next();
+      static const char* const rotL[] = {"Off", "15", "30", "60"};
+      rowLabel("Rotate tabs (s)");
+      sel = 0;
+      for (int i = 0; i < 4; i++) if (ROT_OPTS[i] == settings.rotateSec) sel = i;
+      segmented(rx, cy, rotL, 4, sel, OP_ROT, 62);
+      next();
+      fmtAge(buf, sizeof buf, sys.ageS[0]);
+      info("Desktop (LHM)", st.pc ? "connected" : buf, st.pc ? C_TEXT : C_AMBER);
+      fmtAge(buf, sizeof buf, sys.ageS[1]);
+      info("NAS (Glances)", st.nas ? "connected" : buf, st.nas ? C_TEXT : C_AMBER);
+      fmtAge(buf, sizeof buf, sys.ageS[2]);
+      info("Unraid API", st.unraid ? "connected" : buf, st.unraid ? C_TEXT : C_AMBER);
+      break;
+    }
+    case SEC_PRINTER: {
+      static const char* const tabL[] = {"Live", "Temps", "History", "Lapses"};
+      tabRow(FN_PRINTER, tabL, 4, 96);
+      rowLabel("Wake when a print ends");
+      toggle(rx, cy, settings.printWake, OP_PRINT_WAKE);
+      next();
+      fmtAge(buf, sizeof buf, sys.ageS[4]);
+      info("Printer (MQTT)", st.printer ? "connected" : buf, st.printer ? C_TEXT : C_AMBER);
+      uint32_t pc = C_TEXT;
+      info("State", st.printer ? prState(d.pr, pc) : "--", st.printer ? pc : C_MUTED);
+      note("Wake: when a print finishes or fails, the screen comes on with the printer (not at night).");
+      break;
+    }
+    case SEC_RADAR: {
+      rowLabel("Location");
+      button(rx - 110, cy - 20, 110, 40, "Change", C_TEXT, OP_RADAR_LOC);
+      text(rx - 130, cy, *settings.radarPlace ? settings.radarPlace : "not set", F_MONO, C_TEXT, middle_right);
+      next();
+      static const char* const zoomL[N_RADAR_ZOOMS] = {"Local", "Regional", "Wide"};
+      rowLabel("Map zoom");
+      segmented(rx, cy, zoomL, N_RADAR_ZOOMS, settings.radarZoom, OP_RZOOM, 110);
+      next();
+      static const char* const speedL[] = {"Slow", "Normal", "Fast"};
+      rowLabel("Loop speed");
+      segmented(rx, cy, speedL, 3, settings.radarSpeed, OP_RSPEED, 110);
+      next();
+      note("Radar from NOAA MRMS (US only); conditions, forecast and alerts from the NWS.");
+      break;
+    }
+    case SEC_SPOTIFY: {
+      static const char* const tabL[] = {"Playing", "Library", "Devices"};
+      tabRow(FN_SPOTIFY, tabL, 3);
+      info("Account", !*SPOTIFY_REFRESH ? "not linked" : st.spotify ? "connected" : "connects when open",
+           *SPOTIFY_REFRESH ? C_TEXT : C_AMBER);
+      if (!*SPOTIFY_REFRESH) note("Link it with tools/spotify_auth.py (see docs/SETUP.md).");
+      break;
+    }
+    case SEC_JELLYFIN: {
+      static const char* const tabL[] = {"Playing", "Added", "Auto"};
+      tabRow(FN_JELLYFIN, tabL, 3);
+      info("Server", !*JELLYFIN_KEY ? "not set up" : st.jellyfin ? "connected" : "no answer",
+           st.jellyfin ? C_TEXT : C_AMBER);
+      if (st.jellyfin) {
+        snprintf(buf, sizeof buf, "%d", d.jf.nStreams);
+        info("Playing now", buf, C_TEXT);
+      }
+      note("Auto: Now playing while something plays, Recently added otherwise.");
+      break;
+    }
+    case SEC_NETWORK: {
+      static const char* const tabL[] = {"Overview", "Devices", "Speed"};
+      tabRow(FN_NETWORK, tabL, 3);
+      static const char* const pauseL[] = {"1 min", "5 min", "30 min", "1 h"};
+      rowLabel("Pause blocking for");
+      for (int i = 0; i < 4; i++) if (NET_PAUSE_OPTS[i] == settings.netPauseMin) sel = i;
+      segmented(rx, cy, pauseL, 4, sel, OP_NET_PAUSE, 90);
+      next();
+      if (d.net.piN > 1) snprintf(buf, sizeof buf, "%d of %d answering", d.net.piUp, d.net.piN);
+      else snprintf(buf, sizeof buf, "%s", !*HUB_URL ? "not set up" : st.pihole ? "connected" : "no answer");
+      info(d.net.piN > 1 ? "Pi-holes" : "Pi-hole", buf, st.pihole && d.net.piUp == d.net.piN ? C_TEXT : C_AMBER);
+      info("Router", !*HUB_URL ? "not set up" : st.router ? "connected" : "no answer", st.router ? C_TEXT : C_AMBER);
+      info("Hub", *HUB_URL ? HUB_URL : "not set up", C_MUTED);
+      break;
+    }
+    case SEC_ABOUT: {
+      if (st.wifi) {
+        const char* q = sys.rssi > -60 ? "excellent" : sys.rssi > -70 ? "good" : sys.rssi > -80 ? "fair" : "weak";
+        snprintf(buf, sizeof buf, "%s, %d dBm", q, sys.rssi);
+        info("Wi-Fi", buf, sys.rssi > -80 ? C_TEXT : C_AMBER);
+        info("IP address", sys.ip, C_TEXT);
+      } else {
+        info("Wi-Fi", "connecting...", C_AMBER);
+      }
+      uint32_t u = sys.uptimeS;
+      if (u >= 86400) snprintf(buf, sizeof buf, "%u d %u h", unsigned(u / 86400), unsigned(u % 86400 / 3600));
+      else if (u >= 3600) snprintf(buf, sizeof buf, "%u h %u min", unsigned(u / 3600), unsigned(u % 3600 / 60));
+      else snprintf(buf, sizeof buf, "%u min", unsigned(u / 60));
+      info("Uptime", buf, C_TEXT);
+      snprintf(buf, sizeof buf, "%u KB / %u MB", unsigned(sys.heapKB), unsigned(sys.psramKB / 1024));
+      info("Free RAM / PSRAM", buf, C_TEXT);
+      info("Firmware built", __DATE__ " " __TIME__, C_TEXT);
+      const int bh = 48, bw = 260, bx = rx - bw, by = cy - bh / 2 + 6;  // warning-coloured: it reboots the panel
+      const uint32_t rc = restartArmed ? C_RED : C_AMBER;
+      spr.fillSmoothRoundRect(bx, by, bw, bh, bh / 2, mix(rc, C_CARD, 0.5f));
+      spr.fillSmoothRoundRect(bx + 1, by + 1, bw - 2, bh - 2, bh / 2 - 1, C_CARD);
+      label(bx + bw / 2, by + bh / 2, restartArmed ? "Tap again to restart" : "Restart panel", rc, middle_center);
+      hit(bx - 6, by - 5, bw + 12, bh + 10, ACT_SET, OP_RESTART);
+      break;
+    }
   }
-  uint32_t u = sys.uptimeS;
-  if (u >= 86400) snprintf(buf, sizeof buf, "%u d %u h", unsigned(u / 86400), unsigned(u % 86400 / 3600));
-  else if (u >= 3600) snprintf(buf, sizeof buf, "%u h %u min", unsigned(u / 3600), unsigned(u % 3600 / 60));
-  else snprintf(buf, sizeof buf, "%u min", unsigned(u / 60));
-  row2(ICON_TIMER, "Uptime", buf, C_TEXT);
-  snprintf(buf, sizeof buf, "%u KB / %u MB", unsigned(sys.heapKB), unsigned(sys.psramKB / 1024));
-  row2(ICON_MEMORY, "RAM / PSRAM", buf, C_TEXT);
 
-  y += 4;
-  label(sx + 22, y, "Data sources", C_MUTED);
-  y += 28;
-  const struct { const char* name; bool ok; } src[] = {{"Desktop (LHM)", st.pc}, {"NAS (Glances)", st.nas},
-      {"Unraid API", st.unraid}, {"Docker", st.docker}, {"Printer (MQTT)", st.printer}};
-  for (int i = 0; i < 5; i++) {
-    bool never = sys.ageS[i] == UINT32_MAX;
-    led(sx + 28, y, src[i].ok ? C_GREEN : never ? C_DIM : C_RED);
-    text(sx + 44, y, src[i].name, F_BODY, C_TEXT, middle_left);
-    fmtAge(buf, sizeof buf, sys.ageS[i]);
-    label(srx, y, buf, src[i].ok ? C_MUTED : C_TEXT, middle_right);
-    y += 27;
-  }
-  if (*SPOTIFY_REFRESH) {
-    led(sx + 28, y, st.spotify ? C_GREEN : C_DIM);
-    text(sx + 44, y, "Spotify", F_BODY, C_TEXT, middle_left);
-    label(srx, y, st.spotify ? "connected" : "when open", C_MUTED, middle_right);
-  }
-
-  const int bh = 48, bx = sx + 22, bw = sw - 44, by = BOTTOM - 18 - bh;  // warning-coloured: it reboots the panel
-  const uint32_t rc = restartArmed ? C_RED : C_AMBER;
-  spr.fillSmoothRoundRect(bx, by, bw, bh, bh / 2, mix(rc, C_CARD, 0.5f));
-  spr.fillSmoothRoundRect(bx + 1, by + 1, bw - 2, bh - 2, bh / 2 - 1, C_CARD);
-  label(bx + bw / 2, by + bh / 2, restartArmed ? "Tap again to restart" : "Restart panel", rc, middle_center);
-  hit(bx - 6, by - 5, bw + 12, bh + 10, ACT_SET, OP_RESTART);
-
-  if (dropOpen) {  // the Function list, over the status rows
+  if (dropOpen && section == SEC_DISPLAY) {  // the Function list, over the rows below
     int ly = dy + dh + 6;
     spr.fillSmoothRoundRect(dx - 2, ly + 2, dw + 6, FN_COUNT * dh + 14, 16, C_BG);  // drop shadow: reads as floating
     spr.fillSmoothRoundRect(dx, ly, dw, FN_COUNT * dh + 8, 10, C_LINE);
@@ -2082,6 +2191,9 @@ static char jfPicId[JF_STREAMS + JF_LATEST][36];
 bool uiJellyfinWanted() { return !home && app == FN_JELLYFIN; }
 bool uiNetworkWanted() { return !home && app == FN_NETWORK; }
 bool uiNetDevicesWanted() { return uiNetworkWanted() && netTab == 1; }
+bool uiNetSpeedWanted() { return uiNetworkWanted() && netTab == 2; }
+int uiNetSpeedWin() { return uiNetSpeedWanted() ? netWin : -1; }
+int uiNetQueryWin() { return uiNetworkWanted() && netTab == 0 ? netQWin : -1; }
 int uiTakeNetPause() { int s = netPauseReq; netPauseReq = -1; return s; }
 
 // The services task's: the server sized the poster to fill w x h, so this only centres any overhang.
@@ -2280,7 +2392,7 @@ static void netTile(int x, int y, int w, int h, const char* lab, const char* v, 
 }
 
 static void drawNetOverview(const NetStats& n, const Status& s) {
-  if (!*PIHOLE_URL && !n.piKnown) { centreNote("Set PIHOLE_URL (and PIHOLE_PASSWORD) in config.h"); return; }
+  if (!*HUB_URL) { centreNote("Set HUB_URL and HUB_TOKEN in config.h"); return; }
   const int tw = (BODY_W - 36) / 4, th = 116;
   char a[24], b[24];
   fmtCount(a, sizeof a, n.queries);
@@ -2299,7 +2411,11 @@ static void drawNetOverview(const NetStats& n, const Status& s) {
   else if (n.pausedS > 0) snprintf(a, sizeof a, "Paused / %d:%02d", n.pausedS / 60, n.pausedS % 60);
   else snprintf(a, sizeof a, "Blocking off");
   label(bx + 34, TOP + 24, a, C_MUTED);
-  const char* bl = n.blocking ? "PAUSE 5 MIN" : "RESUME";
+  char bl[20] = "RESUME";
+  if (n.blocking) {
+    if (settings.netPauseMin >= 60) snprintf(bl, sizeof bl, "PAUSE %d H", settings.netPauseMin / 60);
+    else snprintf(bl, sizeof bl, "PAUSE %d MIN", settings.netPauseMin);
+  }
   spr.setFont(F_LABEL);
   const int bw = spr.textWidth(bl) + 32, by = TOP + th - 56;
   spr.fillSmoothRoundRect(bx + 16, by, bw, 40, 20, C_TRACK);
@@ -2307,34 +2423,40 @@ static void drawNetOverview(const NetStats& n, const Status& s) {
   text(bx + 16 + bw / 2, by + 20, bl, F_LABEL, C_TEXT, middle_center);
   if (s.pihole) hit(bx, by - 8, tw, 56, ACT_NET, NET_PAUSE);
 
-  // 24 h of queries, allowed over blocked, in 30 minute bars
+  // queries, allowed over blocked, as bars: 1 h of minutes, 12 h of 10 minutes, or 24 h in 30 minute bars
+  static const char* const QW_L[] = {"1 h", "12 h", "24 h"};
   const int cy = TOP + th + 12, cw = 600, ch = STATS_BOTTOM - cy;
   card(M, cy, cw, ch);
-  label(M + 16, cy + 24, "Queries / 24 h", C_MUTED);
+  segmented(M + 16 + 3 * 66 + 6, cy + 28, QW_L, 3, netQWin, NET_QWIN, 66, ACT_NET);
   int lx = M + cw - 16;
-  lx -= label(lx, cy + 24, "Blocked", C_MUTED, middle_right) + 8;
-  spr.fillRect(lx - 10, cy + 19, 10, 10, C_CYAN);
+  lx -= label(lx, cy + 28, "Blocked", C_MUTED, middle_right) + 8;
+  spr.fillRect(lx - 10, cy + 23, 10, 10, C_CYAN);
   lx -= 28;
-  lx -= label(lx, cy + 24, "Allowed", C_MUTED, middle_right) + 8;
-  spr.fillRect(lx - 10, cy + 19, 10, 10, C_DIM);
-  const int bars = 48, gx = M + 16, gw = cw - 32, gy = cy + 50, gh = ch - 92, per = std::max(1, (n.nHist + bars - 1) / bars);
-  int tot[bars] = {}, blk[bars] = {}, mx = 1;
-  for (int i = 0; i < n.nHist; i++) {
-    const int k = bars - 1 - (n.nHist - 1 - i) / per;  // newest at the right
+  lx -= label(lx, cy + 28, "Allowed", C_MUTED, middle_right) + 8;
+  spr.fillRect(lx - 10, cy + 23, 10, 10, C_DIM);
+  const bool fits = n.histWin == netQWin && n.nHist > 0;  // else the window just changed: still loading
+  const int nh = fits ? n.nHist : 0;
+  const int bars = netQWin == 2 ? 48 : std::max(1, std::min(nh, 72)), gx = M + 16, gw = cw - 32, gy = cy + 62,
+            gh = ch - 104, per = std::max(1, (nh + bars - 1) / bars);
+  int tot[72] = {}, blk[72] = {}, mx = 1;
+  for (int i = 0; i < nh; i++) {
+    const int k = bars - 1 - (nh - 1 - i) / per;  // newest at the right
     if (k < 0) continue;
     tot[k] += n.histTotal[i];
     blk[k] += n.histBlocked[i];
   }
   for (int k = 0; k < bars; k++) mx = std::max(mx, tot[k]);
-  for (int k = 0; k < bars; k++) {
-    const int x0 = gx + (gw + 3) * k / bars, x1 = gx + (gw + 3) * (k + 1) / bars - 3;
+  if (!fits) text(gx + gw / 2, gy + gh / 2, s.pihole ? "Loading..." : "No answer", F_STAT, C_DIM, middle_center);
+  for (int k = 0; fits && k < bars; k++) {
+    const int x0 = gx + (gw + 3) * k / bars, x1 = gx + (gw + 3) * (k + 1) / bars - (bars > 50 ? 2 : 3);
     const int ht = tot[k] * gh / mx, hb = std::min(ht, blk[k] * gh / mx);
     if (ht - hb > 0) spr.fillRect(x0, gy + gh - ht, x1 - x0, ht - hb, C_DIM);
     if (hb > 0) spr.fillRect(x0, gy + gh - hb, x1 - x0, hb, C_CYAN);
     if (!ht) spr.fillRect(x0, gy + gh - 2, x1 - x0, 2, C_TRACK);
   }
-  label(gx, gy + gh + 20, "-24 h", C_DIM);
-  label(gx + gw / 2, gy + gh + 20, "-12 h", C_DIM, middle_center);
+  static const char* const QAX[3][2] = {{"-1 h", "-30 min"}, {"-12 h", "-6 h"}, {"-24 h", "-12 h"}};
+  label(gx, gy + gh + 20, QAX[netQWin][0], C_DIM);
+  label(gx + gw / 2, gy + gh + 20, QAX[netQWin][1], C_DIM, middle_center);
   label(gx + gw, gy + gh + 20, "Now", C_DIM, middle_right);
 
   // top lists
@@ -2359,7 +2481,7 @@ static void drawNetOverview(const NetStats& n, const Status& s) {
 }
 
 static void drawNetDevices(const NetStats& n, const Status& s) {
-  if (!*ROUTER_HOST && !n.routerKnown) { centreNote("Set ROUTER_HOST and ROUTER_PASSWORD in config.h"); return; }
+  if (!*HUB_URL) { centreNote("Set HUB_URL and HUB_TOKEN in config.h"); return; }
   const int tw = (BODY_W - 36) / 4, th = 96;
   char v[16], r[24];
   const char* unit;
@@ -2407,27 +2529,123 @@ static void drawNetDevices(const NetStats& n, const Status& s) {
   if (pages > 1) hit(M, ty + 44, BODY_W, tb - 44, ACT_NET, NET_PAGE);  // a tap shows the next page
 }
 
+// The Speed tab: the router's traffic meter read every 5 s (rates over 15 s, smoothed), the last 5 minutes as a chart.
+static const char* const NET_WIN_L[] = {"5 min", "1 h", "24 h", "7 d"};
+
+// The Speed tab: the hub's chart of the router's traffic (5 s readings, smoothed), over the window picked in its card.
+// The 5-minute view runs one reading behind and slides left between readings (livePhase), so the right edge eases
+// from the previous reading to the newest and a new one never makes it jump; the longer views stand still.
+static void drawNetSpeed(const NetStats& n, const Status& s) {
+  if (!*HUB_URL) { centreNote("Set HUB_URL and HUB_TOKEN in config.h"); return; }
+  const bool fits = n.nLive >= 2 && n.liveWin == netWin;  // the chart in hand is the window picked (else it's loading)
+  auto val = [](uint16_t v) { return v == NET_NONE ? 0.0f : v * 1e5f; };
+  float pkDown = 0, pkUp = 0;
+  for (int i = 0; fits && i < n.nLive; i++) { pkDown = std::max(pkDown, val(n.liveDown[i])); pkUp = std::max(pkUp, val(n.liveUp[i])); }
+  const int tw = (BODY_W - 36) / 4, th = 116;
+  auto rateTile = [&](int x, const char* lab, float bps, float peak, uint32_t col) {
+    const Val v = rateVal(bps, "", col);
+    netTile(x, TOP, tw, th, lab, v.num, v.unit, isnan(bps) || peak <= 0 ? 0 : std::min(bps / peak, 1.0f), col);
+  };
+  rateTile(M, "Down now", n.downBps, pkDown, C_CYAN);
+  rateTile(M + tw + 12, "Up now", n.upBps, pkUp, C_TEXT);
+  char a[24], b[24];
+  // the hub's peak: the longer windows' points are averages, so their own maximum would understate it
+  const Val pk = rateVal(fits ? std::max(pkDown, isnan(n.livePeak) ? 0.0f : n.livePeak) : NAN, "", C_TEXT);
+  snprintf(a, sizeof a, "Peak down / %s", NET_WIN_L[netWin]);
+  netTile(M + 2 * (tw + 12), TOP, tw, th, a, pk.num, pk.unit);
+  snprintf(a, sizeof a, n.routerCpu >= 0 ? "%d" : "--", n.routerCpu);
+  snprintf(b, sizeof b, n.routerMem >= 0 ? "mem %d%%" : "", n.routerMem);
+  netTile(M + 3 * (tw + 12), TOP, tw, th, "Router", a, n.routerCpu >= 0 ? "% CPU" : "", NAN, C_TEXT, b);
+
+  // the chart: down as a filled curve, up as a line, on a rounded scale; the window switch in its header
+  const int cy0 = TOP + th + 12, ch = STATS_BOTTOM - cy0;
+  card(M, cy0, BODY_W, ch);
+  segmented(M + 16 + 4 * 76 + 6, cy0 + 28, NET_WIN_L, 4, netWin, NET_WIN, 76, ACT_NET);
+  const int lgx = M + BODY_W - 16;
+  label(lgx, cy0 + 28, "Up", C_MUTED, middle_right);
+  spr.setFont(F_LABEL);
+  spr.fillRect(lgx - spr.textWidth("UP") - 24, cy0 + 23, 12, 3, C_TEXT);
+  const int dx = lgx - spr.textWidth("UP") - 44;
+  label(dx, cy0 + 28, "Down", C_MUTED, middle_right);
+  spr.fillRect(dx - spr.textWidth("DOWN") - 22, cy0 + 22, 10, 10, C_CYAN);
+  const int px = M + 96, pw = BODY_W - 96 - 20, py = cy0 + 62, ph = ch - 62 - 36;
+  static const float STEPS[] = {1e6f, 2e6f, 5e6f, 1e7f, 2e7f, 5e7f, 1e8f, 2e8f, 5e8f, 1e9f, 2e9f};
+  float top = STEPS[0];
+  for (float st : STEPS) { top = st; if (st >= std::max(pkDown, pkUp) * 1.1f) break; }
+  for (int g = 0; g <= 4; g++) {  // gridlines with their rates
+    const int gy = py + ph - ph * g / 4;
+    spr.drawFastHLine(px, gy, pw, g ? C_GRID : C_LINE);
+    char gl[16];
+    fmtRate(gl, sizeof gl, top * g / 4);
+    if (g == 2 || g == 4) text(px - 10, gy, gl, F_SMALL, C_DIM, middle_right);
+  }
+  int first = 0;  // the hub's oldest reading in this window (it may be younger than the window)
+  while (fits && first < n.nLive && n.liveDown[first] == NET_NONE) first++;
+  if (!fits || first > n.nLive - 2) {
+    text(px + pw / 2, py + ph / 2, !fits ? (s.router ? "Loading..." : *n.routerError ? n.routerError : "Router offline")
+                                         : "Recording: the hub has no readings for this window yet",
+         F_STAT, C_DIM, middle_center);
+  } else {
+    // Catmull-Rom through the points, one value per pixel column: a flowing curve. Gaps read as 0.
+    const bool slide = n.liveStep == 5;
+    const float step = float(pw) / (n.nLive - (slide ? 2 : 1));
+    const float x0 = px - (slide ? step * n.livePhase : 0);  // where the oldest point sits
+    auto curve = [&](const uint16_t* v, int x) {
+      const float f = std::max(0.0f, (x - x0) / step);
+      const int i = std::min(int(f), n.nLive - 2);
+      const float t = f - i;
+      auto at = [&](int j) { return val(v[std::max(first, std::min(n.nLive - 1, j))]) / 1e5f; };
+      const float p0 = at(i - 1), p1 = at(i), p2 = at(i + 1), p3 = at(i + 2);
+      const float y = p1 + 0.5f * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
+      return py + ph - std::min(float(ph), std::max(0.0f, ph * y * 1e5f / top));
+    };
+    const uint32_t fill = mix(C_CYAN, C_BG, 0.28f);
+    // The fill per pixel column; the anti-aliased lines in 3 px pieces (per pixel they cost ~25 ms a frame).
+    const int xs = std::max(px, int(ceilf(x0 + first * step)));
+    for (int x = xs; x <= px + pw; x++) {
+      const int yd = int(curve(n.liveDown, x));
+      spr.drawFastVLine(x, yd, py + ph - yd, fill);
+    }
+    float pd = curve(n.liveDown, xs), pu = curve(n.liveUp, xs);
+    for (int xa = xs, xb; xa < px + pw; xa = xb) {
+      xb = std::min(xa + 3, px + pw);
+      const float yd = curve(n.liveDown, xb), yu = curve(n.liveUp, xb);
+      spr.drawWideLine(xa, pd, xb, yd, 1.2f, C_CYAN);
+      spr.drawWideLine(xa, pu, xb, yu, 1.0f, C_TEXT);
+      pd = yd; pu = yu;
+    }
+  }
+  static const char* const AX[4][2] = {{"-5 min", "-2.5 min"}, {"-1 h", "-30 min"}, {"-24 h", "-12 h"}, {"-7 d", "-3.5 d"}};
+  label(px, py + ph + 20, AX[netWin][0], C_DIM);
+  label(px + pw / 2, py + ph + 20, AX[netWin][1], C_DIM, middle_center);
+  label(px + pw, py + ph + 20, "Now", C_DIM, middle_right);
+}
+
 static void drawNetwork(const Data& d, const Status& s, const tm* clock) {
   background();
   const NetStats& n = d.net;
   char sub[40] = "";
-  if (netTab) {
+  if (netTab == 2) {
+    statusBar(clock, s.wifi, "", 0, "Network / Speed", n.routerKnown ? (netWin ? "From the hub" : "Live / every 5 s") : nullptr, C_GREEN,
+              s.router || !*HUB_URL, *n.routerError ? n.routerError : "Offline");
+  } else if (netTab) {
     const int pages = (n.nDevs + 7) / 8;
     if (pages > 1) snprintf(sub, sizeof sub, "%d devices / page %d of %d", n.nDevs, netPage % pages + 1, pages);
     else if (n.nDevs) snprintf(sub, sizeof sub, "%d devices", n.nDevs);
     statusBar(clock, s.wifi, "", 0, "Network / Router", *sub ? sub : nullptr, *sub ? C_GREEN : 0,
-              s.router || !*ROUTER_HOST, *n.routerError ? n.routerError : "Offline");
+              s.router || !*HUB_URL, *n.routerError ? n.routerError : "Offline");
   } else {
     char sub[40];  // with two Pi-holes and one silent, say so: the numbers are then only half
     snprintf(sub, sizeof sub, n.piUp < n.piN ? "%s / %d of %d answering" : "%s", n.blocking ? "Blocking on" : "Blocking paused",
              n.piUp, n.piN);
     statusBar(clock, s.wifi, "", 0, n.piN > 1 ? "Network / Pi-holes" : "Network / Pi-hole", n.piKnown ? sub : nullptr,
-              n.piKnown ? (n.blocking && n.piUp == n.piN ? C_GREEN : C_AMBER) : 0, s.pihole || !*PIHOLE_URL,
+              n.piKnown ? (n.blocking && n.piUp == n.piN ? C_GREEN : C_AMBER) : 0, s.pihole || !*HUB_URL,
               *n.piError ? n.piError : "Offline");
   }
-  static const char* const tabs[] = {"Overview", "Devices"};
-  dock(tabs, 2, netTab, ACT_NETTAB);
-  if (netTab) drawNetDevices(n, s);
+  static const char* const tabs[] = {"Overview", "Devices", "Speed"};
+  dock(tabs, 3, netTab, ACT_NETTAB);
+  if (netTab == 2) drawNetSpeed(n, s);
+  else if (netTab) drawNetDevices(n, s);
   else drawNetOverview(n, s);
 }
 
@@ -2474,7 +2692,7 @@ bool uiRadarLayer(LGFX_Sprite& dst, float lat, float lon, int z, RadarTileFn til
 bool uiRadarCompose(LGFX_Sprite& dst, const LGFX_Sprite& base, const uint8_t* png, size_t len, const LGFX_Sprite* labels) {
   if (!sizeSprite(dst, base.width(), base.height())) return false;
   memcpy(dst.getBuffer(), const_cast<LGFX_Sprite&>(base).getBuffer(), size_t(base.width()) * base.height() * 2);
-  bool ok = dst.drawPng(png, len, 0, 0);
+  bool ok = !png || dst.drawPng(png, len, 0, 0);  // no png: the map alone, while the first frame loads
   // Labels' anti-aliased edges were blended toward black, so they keep a thin dark halo over the radar.
   if (labels) const_cast<LGFX_Sprite*>(labels)->pushSprite(&dst, 0, 0, RADAR_CLEAR);
   return ok;
@@ -2781,7 +2999,7 @@ static void drawRadarMap(const Status& s, const tm* clock) {
   }
   if (radarHave) {
     const bool latest = radarFrame == radarFrames - 1;
-    label(150, sy, latest ? "Latest" : "Past hour", latest ? C_TEXT : C_MUTED);
+    label(150, sy, !radarFrames ? "Loading" : latest ? "Latest" : "Past hour", latest ? C_TEXT : C_MUTED);
     const int fx = 270, fw = W - 24 - 308 - fx, n = std::max(radarFrames, 1);
     for (int i = 0; i < radarFrames; i++) {  // a segment per frame: shown ones lit, the current one orange
       const int x0 = fx + (fw + 4) * i / n, x1 = fx + (fw + 4) * (i + 1) / n - 4;
@@ -3294,7 +3512,7 @@ static void drawLauncher(const Data& d, const Status& s, const tm* t) {
           fmtRate(buf, sizeof buf, n.downBps);
           big(buf, "down", C_TEXT);
         } else {
-          status(false, !*PIHOLE_URL && !*ROUTER_HOST ? "Not set up" : "Offline");
+          status(false, !*HUB_URL ? "Not set up" : "Offline");
         }
       }
     }
@@ -3314,7 +3532,8 @@ void uiDraw(const Data& d, const Status& s, const tm* clock, bool night, const S
     snprintf(offTxt[i], sizeof offTxt[i], sys.ageS[i] == UINT32_MAX ? "OFFLINE  /  never connected" : "OFFLINE  /  last seen %s", age);
   }
 
-  if (detail == DET_SETTINGS) { drawSettings(s, clock, sys); return; }
+  jfPlaying = d.jf.nStreams > 0;
+  if (detail == DET_SETTINGS) { drawSettings(d, s, clock, sys); return; }
   if (home) { drawLauncher(d, s, clock); return; }
   if (app == FN_JELLYFIN) { drawJellyfin(d, s, clock); return; }
   if (app == FN_NETWORK) { drawNetwork(d, s, clock); return; }

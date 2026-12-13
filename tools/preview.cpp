@@ -172,11 +172,12 @@ int main(int argc, char** argv) {
     n.piKnown = n.routerKnown = true;
     n.queries = 48213; n.blocked = 9871; n.pctBlocked = 20.5f; n.clients = 23;
     n.blocking = sc != HOT; n.pausedS = sc == HOT ? 252 : 0;
-    n.nHist = NET_HIST;
-    for (int i = 0; i < NET_HIST; i++) {
-      float hr = i / 6.0f, act = 0.25f + 0.55f * fmaxf(0, sinf((hr - 6) / 24 * 2 * 3.14159f)) + 0.15f * (hr >= 18);
+    n.nHist = 72; n.histSlotMin = 10; n.histWin = 1;  // the queries graph opens on 12 h (with a spike, as people look for)
+    for (int i = 0; i < 72; i++) {
+      float hr = 12 + i / 6.0f, act = 0.25f + 0.55f * fmaxf(0, sinf((hr - 6) / 24 * 2 * 3.14159f)) + 0.15f * (hr >= 18);
       n.histTotal[i] = uint16_t(400 * (act + 0.05f * noise()));
       n.histBlocked[i] = uint16_t(n.histTotal[i] * (0.2f + 0.04f * noise()));
+      if (i == 50) { n.histTotal[i] *= 3; n.histBlocked[i] *= 5; }
     }
     const char* const blocked[] = {"doubleclick.net", "app-measurement.com", "ads.roku.com", "graph.facebook.com", "telemetry.microsoft.com"};
     const int bc[] = {1204, 988, 742, 611, 530};
@@ -197,6 +198,15 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 4; i++) { snprintf(n.topClients[i].name, 40, "%s", dv[i].name); n.topClients[i].count = dv[i].q; }
     n.nTopClients = 4;
     n.todayDownMB = 2402; n.todayUpMB = 48.18f; n.downBps = 18.4e6f; n.upBps = 1.2e6f;
+    n.nLive = 61;  // the Speed tab's 5-minute view: a download burst and a steady trickle up
+    n.liveStep = 5; n.liveWin = 0; n.liveEnd = 1797100000; n.livePeak = 148e6f;
+    for (int i = 0; i < 61; i++) {
+      const float burst = i > 24 && i < 48 ? 140e6f * (0.8f + 0.2f * sinf(i * 1.0f)) : 0;
+      n.liveDown[i] = uint16_t((4e6f + 3e6f * sinf(i * 0.42f) * sinf(i * 0.12f) + 3e6f + burst) / 1e5f);  // 100 kb/s
+      n.liveUp[i] = uint16_t((1.2e6f + 0.6e6f * sinf(i * 0.57f) + (burst > 0 ? 3e6f : 0)) / 1e5f);
+    }
+    n.downBps = n.liveDown[60] * 1e5f; n.upBps = n.liveUp[60] * 1e5f;
+    n.routerCpu = 7; n.routerMem = 53; n.livePhase = 0.5f;
   }
 
   tm clock = {};
@@ -330,13 +340,23 @@ int main(int argc, char** argv) {
       {PAGE_DOCKER, 300, 130, "preview-detail-container.png"},
       {PAGE_NAS, -1, 0, "preview-nas-24h.png", -1, 0, GRAPH_24H},          // the long windows
       {PAGE_PC, 200, 260, "preview-detail-gauge-7d.png", -1, 0, GRAPH_7D},
-      {PAGE_PC, 990, 28, "preview-settings.png"},  // the gear, far right of the status bar
-      {PAGE_PC, 990, 28, "preview-settings-function.png", 880, 104},  // then the Function dropdown
+      {PAGE_PC, 990, 28, "preview-settings.png", 100, 76},  // the gear, far right of the status bar; then Display
+      {PAGE_PC, 990, 28, "preview-settings-function.png", 880, 87},  // then the Function dropdown
+      // then each section of the menu on the left (rows 54 px apart)
+      {PAGE_PC, 990, 28, "preview-settings-night.png", 100, 130},
+      {PAGE_PC, 990, 28, "preview-settings-stats.png", 100, 184},
+      {PAGE_PC, 990, 28, "preview-settings-printer.png", 100, 238},
+      {PAGE_PC, 990, 28, "preview-settings-radar.png", 100, 292},
+      {PAGE_PC, 990, 28, "preview-settings-spotify.png", 100, 346},
+      {PAGE_PC, 990, 28, "preview-settings-jellyfin.png", 100, 400},
+      {PAGE_PC, 990, 28, "preview-settings-network.png", 100, 454},
+      {PAGE_PC, 990, 28, "preview-settings-about.png", 100, 508},
       {PAGE_COUNT, -1, 0, "preview-launcher.png"},     // PAGE_COUNT = home
       {PAGE_COUNT, 600, 480, "preview-jellyfin.png"},  // home, then the Jellyfin module
       {PAGE_COUNT, 600, 480, "preview-jellyfin-latest.png", 330, 568},  // then its Recently added tab
       {PAGE_COUNT, 880, 480, "preview-network.png"},   // home, then the Network module
       {PAGE_COUNT, 880, 480, "preview-network-devices.png", 262, 568},  // then its Devices tab
+      {PAGE_COUNT, 880, 480, "preview-network-speed.png", 380, 568},    // then its Speed tab
       {PAGE_COUNT, 880, 300, "preview-spotify.png"},   // home, then the Spotify module
       {PAGE_COUNT, 880, 300, "preview-spotify-library.png", 300, 568},  // then the library button
       {PAGE_COUNT, 880, 300, "preview-spotify-devices.png", 415, 568}, // then the devices button

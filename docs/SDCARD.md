@@ -17,6 +17,7 @@ Every panel has a card (8 GB SDHC). Everything works without one exactly as befo
 | `/spotify/art/<image id>`, `/spotify/cover/<image id>` | Decoded album art (with its tint) and library covers. Spotify never changes an image under an ID, so they never expire. | spotify.cpp |
 | `/prints.csv` | One line per finished or failed print: `start,end,FINISH\|FAILED,layers,name`. The Printer app's History tab. Every panel keeps its own. | printer.cpp |
 | `/timelapse/<start> <job>/<layer>.jpg` | A camera frame per layer, on the one panel named by `TIMELAPSE_MAC` in config.h (several would fight over the printer's camera). Grabbed from the live view if it's open, otherwise over a short connection while no radar or Spotify one is open. | printer.cpp |
+| `/jellyfin/<width>/<id>.raw` | Jellyfin posters, decoded (raw 16-bit), by size and item id; reused for 30 days. | panel |
 | `/icons/docker/<container name>.png` | A container's icon on the Docker page (any size, fitted; transparency works, on glass too). | you |
 | `/photos/*.jpg` | The photo frame: while the screen would sleep, one photo a minute in name order, with the time. Night hours stay dark. A tap wakes the panel as before. | you: `python tools/photos.py <folder>` |
 

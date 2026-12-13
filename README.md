@@ -15,7 +15,7 @@ A 7" touchscreen for my desk that shows what my homelab is doing: my PC, my Unra
 - **Weather radar:** the past hour of NOAA radar looped over a dark map, with current conditions, the forecast and NWS alerts. Pick the place by typing a US ZIP code on the panel.
 - **Spotify:** what's playing on any of your devices, with album art, playback controls, seeking, volume, your library, and switching between devices.
 - **Jellyfin:** who's watching what, on which device, direct play or transcoding, with progress; the newest additions as posters; the library's size.
-- **Network:** Pi-hole's queries, block rate, 24-hour graph, top blocked domains and clients, and a pause button; plus a Netgear router's connected devices and today's traffic over its local SOAP interface.
+- **Network:** Pi-hole's queries, block rate, 24-hour graph, top blocked domains and clients, and a pause button; plus a Netgear router's connected devices, today's traffic and a live speed chart (5 minutes to 7 days). Both come through the hub, a small Docker container that polls them once for every panel and keeps the history.
 - **Launcher:** a clock plus a tile for each app. Swipe up from any screen to get back to it.
 - **Settings on the panel:** what it boots into, brightness, screen sleep, night mode on a schedule, 12/24 h clock, and the status of every data source. Updates install over Wi-Fi.
 
@@ -49,7 +49,8 @@ C++ on the Arduino framework (on ESP-IDF), built with PlatformIO. Drawing uses [
 | `src/printer.cpp` | The printer's MQTT client and camera stream |
 | `src/radar.cpp` | Map tiles, radar frames and weather downloads |
 | `src/spotify.cpp` | The Spotify Web API client |
-| `src/services.cpp` | Jellyfin, Pi-hole and router clients for the Jellyfin and Network apps |
+| `src/services.cpp` | Jellyfin and hub clients for the Jellyfin and Network apps |
+| `hub/` | the hub: a Docker container (Python, standard library) for the router and Pi-holes; see `docs/HUB.md` |
 | `tools/preview.cpp` | Renders every screen to PNG on a PC with SDL2, the quick way to check a UI change without flashing |
 
 Each network client runs in its own FreeRTOS task, and the display redraws once a second from a copy of the shared data. The screen is double-buffered, so frames swap without tearing.

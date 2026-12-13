@@ -75,18 +75,11 @@
 #define JELLYFIN_URL "http://192.168.1.99:8096"
 #define JELLYFIN_KEY ""
 
-// --- Network app: Pi-hole 6 and the router. Empty = that half off ---
-// Pi-hole's web address (as in your browser, without /admin) and an app password (Settings > Web interface / API >
-// Configure app password); leave the password empty if the Pi-hole has none.
-#define PIHOLE_URL      ""
-#define PIHOLE_PASSWORD ""
-// A second Pi-hole (optional): its numbers are added to the first's. Blank = none.
-#define PIHOLE2_URL      ""
-#define PIHOLE2_PASSWORD ""
-// A Netgear router's SOAP interface (the one Home Assistant's Netgear integration uses), logged in as admin. Leave its
-// Dynamic QoS off: per-device traffic needs it, but it slows the router. Empty ROUTER_PASSWORD = off.
-#define ROUTER_HOST     "192.168.1.1"
-#define ROUTER_PASSWORD ""
+// --- Network app: the hub (docs/HUB.md), a container that polls the router and the Pi-holes for every panel ---
+// Its address and the panel_token from its hub.toml (the router and Pi-hole credentials live there, not here).
+// Empty HUB_URL = the Network app off.
+#define HUB_URL   "http://192.168.1.99:8787"
+#define HUB_TOKEN ""
 
 // --- Spotify app: now playing and controls over the Spotify Web API. Empty SPOTIFY_REFRESH = off ---
 // Your own Spotify developer app (its owner needs Premium) and a refresh token from tools/spotify_auth.py: see the

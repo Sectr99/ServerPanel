@@ -5,11 +5,31 @@ Where things stand, to resume from. Update this file at the end of a session. De
 ## Panels
 | Panel | Build | Notes |
 |---|---|---|
-| A | `ui-refresh` (2026-12-12 commit: Instrument theme, Jellyfin and Network apps, SD card features) | `p4-ota` default target |
-| B (test panel) | `ui-refresh` (2026-12-12 commit: Instrument theme, Jellyfin and Network apps, SD card features) | records the timelapse (`TIMELAPSE_MAC`); on Wi-Fi now, logs on its card |
-| D | `ui-refresh` (2026-12-12 commit: Instrument theme, Jellyfin and Network apps, SD card features) | added 2026-10-25 (USB flash on COM12, factory demo's NVS erased first); first-boot defaults |
+| A | `ui-refresh` 2026-12-12 evening commit: settings pages, poster cache, radar loading, Network Speed tab and queries windows, Network app on the hub | `p4-ota` default target |
+| B (test panel) | `ui-refresh` 2026-12-12 evening commit: settings pages, poster cache, radar loading, Network Speed tab and queries windows, Network app on the hub | records the timelapse (`TIMELAPSE_MAC`); on Wi-Fi now, logs on its card |
+| D | `ui-refresh` 2026-12-12 evening commit: settings pages, poster cache, radar loading, Network Speed tab and queries windows, Network app on the hub | added 2026-10-25 (USB flash on COM12, factory demo's NVS erased first); first-boot defaults |
 
 Panel C was faulty and returned. IPs and MACs: comments in `ota.ini` (git-ignored). Flash any panel by IP: `pio run -e p4-ota -t upload --upload-port <ip>`. Location (radar ZIP) and settings are per panel.
+
+## New: the hub, step 1: the Network app's router and Pi-holes (2026-12-12; hub 0.1.3 on Unraid, all panels on it)
+- `hub/` ([HUB.md](HUB.md)): a Docker container on Unraid (`ghcr.io/sectr99/serverpanel-hub`, port 8787, appdata `/mnt/user/appdata/serverpanel-hub`) polls the router and both Pi-holes once for every panel, keeps history (speed every 5 s for 48 h, 1-minute averages and Pi-hole 10-minute totals for 90 days) and serves JSON with one token. The router and Pi-hole credentials moved into its `hub.toml`; `config.h` has `HUB_URL` / `HUB_TOKEN` (the old `PIHOLE_*` / `ROUTER_*` lines in config.h are unused: delete once A and D are on the hub).
+- All three panels run the hub build. Tested on D (the panel at .37, which this session first called B by mistake): the user confirmed the Speed chart slides smoothly. The Overview's queries graph has 1 h / 12 h / 24 h views (opens on 12 h); 1 h uses the hub's per-minute counts (hub 0.1.3).
+- Releases: `hub-v0.1.0` (first), `0.1.1` (sends its clock: Unraid's clock is 292 s behind and made the chart jump), `0.1.2` (security review: runs as 99:100, read-only container with no capabilities, router certificate pinned on first use, `hub.toml` 600, connection timeouts, no addresses on the health page, workflow without third-party actions and a monthly rebuild once on `main`). `0.1.3` (per-minute Pi-hole counts for the 1 h queries graph, each Pi-hole's minutes picked by its own clock). Committed and pushed on `ui-refresh`.
+- Plan for later steps (each its own decision): PC/NAS stats, radar frames built on the hub, Spotify and Jellyfin, the printer's MQTT status.
+- Unraid's clock is 292 s slow: the panels time the chart by the hub's clock, but the hub's history is stamped with it. The user was told to turn on NTP in Unraid (Settings > Date and Time).
+
+## New: Network Speed tab (2026-12-12; on all panels)
+- Down/up now, the window's peak, the router's CPU and memory, and a chart over 5 min / 1 h / 24 h / 7 d (switch in the chart card). The user asked for less frequent polling with smoothing ("a flowing curve"): speeds over at least 15 s plus a moving average, drawn as a Catmull-Rom curve.
+- The 5-minute view runs one reading behind and slides smoothly: 5 frames a second while it shows (a frame takes ~70 ms; skipped while a finger is down so swipes aren't cut short), fetched 1.5 s after each hub reading, timed by the hub's clock. The panel backs off 3 s after a failed fetch (it retried every 200 ms while the hub restarted).
+
+## New: radar loading (2026-12-12; on all panels)
+- The map shows as soon as it loads (before any radar frame); the newest frame is fetched first and shown at once, then the rest; failed frames are dropped from the loop. The loop speed is a setting (1.6 / 1 / 0.5 s a frame). The saved place's base map is read from the card once, 20 s after boot, while the radar is closed.
+- Reading the base map from the card still takes 6-7 s (~330 KB/s). A 16 KB internal DMA bounce buffer for the reads didn't help (6.4-7.2 s) and was reverted; 64-byte-aligned buffers are untried.
+
+## New: settings menu with a page per app; poster cache (2026-12-12; on all panels, not yet tried by touch)
+- Settings has a menu on the left: Display (Opens to, brightness, sleep, photos while asleep, clock), Night, then a page per app (Server Stats, Printer, Weather Radar, Spotify, Jellyfin, Network) and About (Wi-Fi, IP, uptime, RAM, build time, restart). Each app page picks the tab the app opens on (`Settings.appTab[]`, by Function; Jellyfin has Auto) and shows its sources' state.
+- New settings (appended to `Settings`): photos while asleep (`photoFrame`), wake onto the printer when a print finishes or fails, not at night (`printWake`, main.cpp), the radar's loop speed (`radarSpeed`) and zoom, the Network pause length (`netPauseMin`: 1/5/30/60 min). The radar location button opens the radar's ZIP sheet.
+- Jellyfin posters are cached decoded on the card (`/jellyfin/<width>/<item id>.raw`, 30 days, never pruned). Seen on D's card: 13 posters of 46 KB.
 
 ## New: Jellyfin and Network apps replace the macro pad and Stream Deck (2026-12-12; on panels A, B and D)
 - Jellyfin (Now playing / Recently added) and Network (Pi-hole Overview / router Devices) apps, in `src/services.cpp` (one idle-priority task) and ui.cpp. Mocked up first on the Design canvas (bottom row).
@@ -76,15 +96,19 @@ Alternative first pass, `cad/CaseStand/CaseStand.py`: imports `p4_case.stl` (a k
 - Fusion has a built-in MCP server on `127.0.0.1:27182/mcp` (not registered with Claude Code; reachable over HTTP with JSON-RPC). `claude mcp add --transport http fusion http://127.0.0.1:27182/mcp` would register it.
 
 ## Next / backlog
+- Delete the unused `PIHOLE_*` / `ROUTER_*` lines from config.h (all panels are on the hub now).
+- Panel IPs move with DHCP (D was at .24, now .37; B is .4): reserve them in the router, or find them by mDNS (in progress).
 - **Paused 2026-10-28: making the UI cohesive with the Spotify screen.** Mockups and where the user landed: end of [UI_REFRESH.md](UI_REFRESH.md) (likes the Cohesive Docker and Settings; the Blend page for the rest awaits review). Resume there.
 - Spotify library and devices (2026-10-28, branch `ui-refresh`, working on panel D with the new token: library loads, playing a playlist from it works): library sheet ("Jump back in" from recently played, "Your playlists") with covers, tap to play (falls back to the first device, a computer first, when none is active); devices sheet, tap to move playback. Token re-made with the new scopes. Spotify's own playlists (ids `37i9dQZ...`) answer 404 to apps, so they never appear in "Jump back in". An empty row shows Spotify's error in amber. Spotify's recommendations, featured playlists and Made for You mixes are closed to new apps (Nov 2024). The sheets follow the Car Thing clone's browse screens (tabs across the top, green underline, the green note back to the player). Full-screen gradients are dithered and cached per colour (`gradient()`), which fixed the banding on the player.
 - UI refresh: built on branch `ui-refresh` and flashed to panel D 2026-10-28 (plan and mockups: [UI_REFRESH.md](UI_REFRESH.md)). To do: user review on the panel, commit, merge, flash A and B. The day palette is now drawn as designed (THEME_DAY no longer dims it; night = THEME_NIGHT / THEME_DAY).
 - microSD card: works on panel D (2026-10-28; mount, read, write tested; `sdProbe` logs it at boot). It runs at 40 MHz: at 20 MHz writes timed out under Wi-Fi traffic (the two SD slots share a clock divider). Japanese fonts are on panel D's card (7 of 7 load at boot); Japanese on the real screen is still to be seen (play a Japanese track). Files go onto a card over Wi-Fi with `python tools/sd_upload.py <ip> [folder]` (37 MB in 30 s). All three panels have cards with the fonts (7 of 7 load). Panel B's card is slower (fonts load in 3 s at boot vs 0.7 s on D): writing to it while Wi-Fi traffic streamed in wedged the C6 link, so uploads now go in 1 MB pieces written between transfers. Internal RAM still dips to ~46 KB while a piece comes in (the wedge was ~35 KB): watch it. Plan in [SDCARD.md](SDCARD.md) (logs, Japanese fonts, history, printer timelapse, caches, recovery). Waiting for cards; Japanese text for Spotify waits on it (decided 2026-10-27: fonts on the card, not in flash).
-- Git: local repository since 2026-10-25, branch `main`, no remote yet. Secrets are git-ignored (`src/config.h`, `ota.ini`); generated previews too. Before adding a remote, decide whether the LAN IPs and home ZIP in `config.example.h` should be genericised.
+- Git: remote `github.com/Sectr99/ServerPanel` (public); `ui-refresh` is pushed (2026-12-12). Secrets are git-ignored (`src/config.h`, `ota.ini`, `hub/hub.toml`); generated previews too.
 - Ideas mentioned, not started: none pending from the user. Launcher is full again (a sixth app needs a new layout).
 - Alert test ZIPs change daily: find current ones via `api.weather.gov/alerts/active` (an Alaska ZIP like 99772 shows several alerts but no radar: CONUS only).
 
 ## User decisions (don't re-ask)
+- The hub: a Docker container on Unraid, image built by GitHub Actions and published to GHCR on `hub-v*` tags; Unraid's uptime is good enough (no direct fallback in the panels); it can move host later. All eight security fixes wanted.
+- Speed chart: smoothing and a flowing curve over exact accounting; smooth scrolling.
 - Printer page stays a page (an app wouldn't perform better). Camera is the priority on that page.
 - Radar extras: weather on the radar screen only (no background alert polling, no global alert badge).
 - Pause only the printer MQTT during the radar (stats keep polling; printer graph gaps are fine).

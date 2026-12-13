@@ -19,12 +19,13 @@ boot/wake -> Function (settings "Opens to") ─┬─ Server Stats: dock tabs De
                                              ├─ Printer: dock tabs Live | Temps | History | Timelapses
                                              │    Live: tap camera -> full-screen camera
                                              ├─ Jellyfin: dock tabs Now playing | Recently added
-                                             ├─ Network: dock tabs Overview (Pi-hole) | Devices (router; tap = next page)
+                                             ├─ Network: dock tabs Overview (Pi-hole) | Devices (router; tap = next page) | Speed
                                              ├─ Weather Radar: map + loop; place chip -> location sheet (ZIP keypad);
                                              │    alert banner -> alert sheet (tap = next alert)
                                              ├─ Spotify: album art + track, seek bar, transport, like, volume
                                              └─ Home: date, big clock, weather, systems list + 6 live app modules (2x3, full)
-swipe up anywhere, or the dock's Home button -> Home. Sliders/gear (status line) -> Settings.
+swipe up anywhere, or the dock's Home button -> Home. Sliders/gear (status line) -> Settings: a menu of
+Display | Night | a page per app (the tab it opens on, its options, its sources) | About.
 ```
 | Page | Content |
 |---|---|
@@ -36,7 +37,7 @@ swipe up anywhere, or the dock's Home button -> Home. Sliders/gear (status line)
 | Weather Radar | 1000x528 map: place chip, conditions card (now + 2 forecast periods or "No NWS alerts"), alert banner, zoom (Local/Regional/Wide), frame time + loop bar, dBZ legend + credits |
 | Spotify | Dock tabs Now playing / Library / Devices. Player: art 420x420 left; right: state light + device, title (2 lines), artist / album, progress meter (tap or drag), times, 6 round buttons (like, shuffle, prev, play/pause lit, next, repeat), volume meter (drag; dimmed when the device has fixed volume) |
 | Jellyfin | Now playing: the first stream big (poster 200x300, state light + device, title, episode, tags for direct play / transcode and resolution, viewer, progress meter); right column: the second stream (+N more), the NAS's CPU and outgoing rate, library counts. Recently added: 14 posters, 2 rows of 7, newest 3 marked |
-| Network | Overview (Pi-hole): queries, blocked (meter), active clients, blocking light + Pause 5 min / Resume; 24 h queries as 48 bars (allowed grey over blocked orange); top blocked domains and top clients. Devices (router): down/up today with the current rate, Wi-Fi and wired counts; table of devices (name, IP, link, signal meter, Pi-hole queries today), 8 per page, most queries first |
+| Network | Overview (Pi-hole): queries, blocked (meter), active clients, blocking light + Pause 5 min / Resume; queries as bars (allowed grey over blocked orange) over 1 h (1-minute bars), 12 h (10-minute) or 24 h (30-minute), switch in the card, opens on 12 h; top blocked domains and top clients. Devices (router): down/up today with the current rate, Wi-Fi and wired counts; table of devices (name, IP, link, signal meter, Pi-hole queries today), 8 per page, most queries first. Speed: down/up now, the window's peak, router CPU/memory; a chart (download a filled curve, upload a line) over 5 min / 1 h / 24 h / 7 d, the 5-minute one sliding smoothly (5 frames a second while it shows, held while a finger is down). All from the hub |
 
 ## Look ("Instrument", 2026-12-11; mockups in the Design canvas artifact, B boards)
 - Flat black `#050505`, modules `#111112` with a 1 px `#1F1F21` border, radius 10 (`card`). Text `#EDEBE6`, muted `#85837E`, dim `#4A4946`. One accent, orange `#FF5B1F` (`C_CYAN` = series 1); series 2 is off-white/grey. Green `#5BE38A` is only for status lights (`led`); amber and red only for warn/crit. Palette `BASE[]` in ui.cpp, scaled for night mode.
@@ -59,8 +60,7 @@ swipe up anywhere, or the dock's Home button -> Home. Sliders/gear (status line)
 | ZIP lookup | api.zippopotam.us (HTTP) | on demand | radar | saved in Settings |
 | Spotify | Web API `GET /me/player` (HTTPS), controls `/me/player/*`, Liked Songs `/me/library` | 2 s playing, 5 s idle; 700 ms after a control | spotify (idle prio, only while shown) | token from `accounts.spotify.com` hourly; art from `i.scdn.co` over plain HTTP |
 | Jellyfin | `/Sessions`, `/Items/Counts`, `/Items/Latest` (falls back to `/Users/<id>/Items/Latest`), poster `/Items/<id>/Images/Primary?fillWidth&fillHeight&format=Jpg`, plain HTTP, `Authorization: MediaBrowser Token=` | sessions 3 s shown, 15 s not; library 10 min and on opening | services (idle prio) | NAS load on its Now playing tab comes from Glances |
-| Pi-hole 6 | `/api/auth` (app password -> sid), `/api/stats/summary`, `/api/dns/blocking`, `/api/history`, `/api/stats/top_domains?blocked=true`, `/api/stats/top_clients` | summary 5 s shown, 30 s not; history 1 min / 10 min; tops 30 s while shown | services | pause = POST blocking false + timer 300 |
-| Router (Netgear MR80) | SOAP over HTTPS 443 `/soap/server_sa/`: `SOAPLogin`, `GetTrafficMeterStatistics`, `GetAttachDevice2` | traffic 30 s; devices 30 s while that tab shows | services | speed = traffic meter change; per-device traffic would need Dynamic QoS (left off: it slows the router) |
+| Hub (Pi-hole 6 and the Netgear MR80, [HUB.md](HUB.md)) | `/api/v1/network`, `/api/v1/network/speed?window=`, `/api/v1/network/devices`, POST `/api/v1/network/pihole/blocking`; plain HTTP, `Authorization: Bearer` | network 5 s shown, 30 s not; speed just after each 5 s reading (5 min) or 60 s; devices 30 s on their tab | services | the hub polls the router (traffic meter every 5 s) and the Pi-holes once for all panels and keeps the history; per-device traffic would need Dynamic QoS (left off: it slows the router) |
 | NTP | pool.ntp.org | system | - | TZ in config.h |
 
 All panels poll on even wall-clock seconds and redraw on the second, so side-by-side panels match.
