@@ -661,6 +661,14 @@ void setup() {
   xTaskCreatePinnedToCore(fetchTask, "fetch", 12288, nullptr, 1, nullptr, 0);
 }
 
+// The local time, or nullptr until NTP has set the clock. Not getLocalTime(&t, 0): with no wait it gives up without
+// reading the clock whenever millis() ticks inside it, which blanked the clock for a frame now and then.
+static const tm* localNow(tm& t) {
+  const time_t now = time(nullptr);
+  localtime_r(&now, &t);
+  return t.tm_year > 2016 - 1900 ? &t : nullptr;
+}
+
 static char otaHost[24] = "";  // serverpanel-xxxx: set when OTA starts (mDNS), shown on About
 
 void loop() {
@@ -769,7 +777,7 @@ void loop() {
     const bool ended = *prev && strcmp(prev, d.pr.state) && (!strcmp(d.pr.state, "FINISH") || !strcmp(d.pr.state, "FAILED"));
     snprintf(prev, sizeof prev, "%s", d.pr.state);
     struct tm t;
-    if (ended && settings.printWake && !isNight(getLocalTime(&t, 0) ? &t : nullptr)) {
+    if (ended && settings.printWake && !isNight(localNow(t))) {
       logOut.printf("printer: print %s, waking the screen\n", d.pr.state);
       lastTouch = lastFlip = now;
       asleep = false;
@@ -806,7 +814,7 @@ void loop() {
     // The photo frame: with photos on the card, a new one each minute (with the time) instead of a dark screen.
     // Night hours stay dark.
     struct tm t;
-    const tm* clock = getLocalTime(&t, 0) ? &t : nullptr;
+    const tm* clock = localNow(t);
     if (isNight(clock)) {
       if (photoMin != -2) { photoMin = -2; ledcWrite(BL_PIN, 0); }
     } else if (const int m = clock ? clock->tm_min : int(now / 60000); m != photoMin) {
@@ -822,7 +830,7 @@ void loop() {
   if (follow) followAt = 0;
 
   struct tm t;
-  const tm* clock = getLocalTime(&t, 0) ? &t : nullptr;
+  const tm* clock = localNow(t);
   bool night = isNight(clock);
   ledcWrite(BL_PIN, night ? settings.nightBright : settings.brightness);
 
