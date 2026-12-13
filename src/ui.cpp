@@ -164,20 +164,12 @@ int uiLoadExtraFonts(const char* dir) {
 }
 
 // ---------- history ----------
-// Each graph point is the mean of every reading taken during its slot, not one instant reading. The short ring
-// covers the 15/30/60 min window (cleared when that changes); every series also keeps the long windows in tiers.
-struct Tiers;
+// Every graph comes from the hub (uiHistFeed): the ring holds the current window's points as the hub made them (each
+// the mean of its slot's readings), with each slot's peak alongside for the long windows' band.
 struct Hist {
   float v[HIST_N]; int head = 0, count = 0;
-  double sum = 0; int n = 0;
-  Tiers* tiers = nullptr;  // 6 h / 24 h / 7 d; made on the first reading (4+ KB, so the heap puts it in PSRAM)
-  // Fed by the hub (uiHistFeed): the ring holds the current window's points as the hub made them, with each slot's
-  // peak alongside; local readings are ignored from then on.
-  bool fed = false;
-  float* peak = nullptr;
-  float live = NAN;  // the latest reading (a fed series' newest point can be 28 minutes old)
-  void add(float x);
-  void commit() { if (fed) return; push(n ? float(sum / n) : NAN); sum = 0; n = 0; }
+  float* peak = nullptr;  // in the shared pool, made on the first feed
+  float live = NAN;  // the latest reading (the newest point can be 28 minutes old)
   float peakAt(int i) const { return peak[(head - count + i + HIST_N) % HIST_N]; }
   bool peaks() const;  // a long window with peaks to show
   void push(float x) { v[head] = x; head = (head + 1) % HIST_N; if (count < HIST_N) count++; }
@@ -187,38 +179,9 @@ struct Hist {
     for (int i = 0; i < count; i++) m = fmaxf(m, peaks() && !isnan(peakAt(i)) ? peakAt(i) : at(i));
     return m;
   }
-  void clearShort() { head = count = 0; sum = 0; n = 0; }
-  void minute(long prev, long now);
+  void clear() { head = count = 0; }
 };
-// The long windows: 360 points each of 1, 4 and 28 minutes, fed from per-minute means and lined up with the clock
-// (a 4-minute point closes when the minute count passes a multiple of 4), so they carry on across a reboot.
-static constexpr int TIER_MIN[3] = {1, 4, 28};
-struct Tiers { Hist t[3]; double ms = 0; int mn = 0; double ts[3] = {}; int tn[3] = {}; };
 bool Hist::peaks() const { return peak && settings.graphMin > 60; }
-void Hist::add(float x) {
-  live = x;
-  if (fed) return;
-  if (!tiers) tiers = new Tiers();
-  if (isnan(x)) return;
-  sum += x; n++;
-  tiers->ms += x; tiers->mn++;
-}
-// Minute prev has ended and it's now minute `now` (minutes since 1970): close each tier span that ended, with gaps
-// (no readings, or the panel was off) as empty points.
-void Hist::minute(long prev, long now) {
-  if (!tiers) return;
-  Tiers& T = *tiers;
-  const float m = T.mn ? float(T.ms / T.mn) : NAN;
-  T.ms = 0; T.mn = 0;
-  for (int k = 0; k < 3; k++) {
-    if (!isnan(m)) { T.ts[k] += m; T.tn[k]++; }
-    const long spans = now / TIER_MIN[k] - prev / TIER_MIN[k];
-    if (spans <= 0) continue;
-    T.t[k].push(T.tn[k] ? float(T.ts[k] / T.tn[k]) : NAN);
-    T.ts[k] = 0; T.tn[k] = 0;
-    for (long i = 1; i < std::min(spans, long(HIST_N)); i++) T.t[k].push(NAN);
-  }
-}
 static Hist hPcCpu, hPcGpu, hPcCpuT, hPcGpuT, hPcRam, hNasCpu, hNasCpuT, hNasGpu, hNasGpuT, hNasRam, hRx, hTx, hPrNoz, hPrBed;
 #define ALL_HIST &hPcCpu, &hPcGpu, &hPcCpuT, &hPcGpuT, &hPcRam, &hNasCpu, &hNasCpuT, &hNasGpu, &hNasGpuT, &hNasRam, &hRx, &hTx, \
                  &hPrNoz, &hPrBed
@@ -235,60 +198,30 @@ static Named* named(Named* pool, int n, const char* name, bool create) {
   return nullptr;
 }
 
-static long sampleMinute = -1;  // the minute the readings now coming in belong to
-static void forEachHist(void (*fn)(Hist&));
-
-void uiSample(const Data& d, const Status& s, bool commit, long minute) {
-  hPcCpu.add(s.pc ? d.pcCpu : NAN);    hPcGpu.add(s.pc ? d.pcGpu : NAN);
-  hPcCpuT.add(s.pc ? d.pcCpuT : NAN);  hPcGpuT.add(s.pc ? d.pcGpuT : NAN);
-  hPcRam.add(s.pc ? d.pcRam : NAN);
-  hNasCpu.add(s.nas ? d.nasCpu : NAN); hNasCpuT.add(s.nas ? d.nasCpuT : NAN); hNasRam.add(s.nas ? d.nasRam : NAN);
-  hNasGpu.add(s.nas ? d.nasGpu : NAN); hNasGpuT.add(s.nas ? d.nasGpuT : NAN);
-  hRx.add(s.nas ? d.nasRx : NAN);      hTx.add(s.nas ? d.nasTx : NAN);
-  hPrNoz.add(s.printer ? d.pr.noz : NAN); hPrBed.add(s.printer ? d.pr.bed : NAN);
+// The latest readings, for a detail view's "Now" (uiDraw, each frame).
+static void setLive(const Data& d, const Status& s) {
+  const float pcV[] = {d.pcCpu, d.pcGpu, d.pcCpuT, d.pcGpuT, d.pcRam}, nasV[] = {d.nasCpu, d.nasCpuT, d.nasGpu, d.nasGpuT, d.nasRam, d.nasRx, d.nasTx};
+  Hist* pcH[] = {&hPcCpu, &hPcGpu, &hPcCpuT, &hPcGpuT, &hPcRam};
+  Hist* nasH[] = {&hNasCpu, &hNasCpuT, &hNasGpu, &hNasGpuT, &hNasRam, &hRx, &hTx};
+  for (int i = 0; i < 5; i++) pcH[i]->live = s.pc ? pcV[i] : NAN;
+  for (int i = 0; i < 7; i++) nasH[i]->live = s.nas ? nasV[i] : NAN;
+  hPrNoz.live = s.printer ? d.pr.noz : NAN; hPrBed.live = s.printer ? d.pr.bed : NAN;
   for (int i = 0; s.unraid && i < d.nDisks; i++)
-    if (Named* h = named(diskH, MAX_DISKS, d.disks[i].name, true)) {
-      h->a.add(d.disks[i].temp > 0 ? d.disks[i].temp : NAN);  // asleep = gap
-      h->b.add(d.disks[i].pct);
-    }
+    if (Named* h = named(diskH, MAX_DISKS, d.disks[i].name, false)) { h->a.live = d.disks[i].temp > 0 ? d.disks[i].temp : NAN; h->b.live = d.disks[i].pct; }
   for (int i = 0; s.docker && i < d.nCtr; i++)
-    if (Named* h = named(ctrH, MAX_CTR, d.ctr[i].name, true)) {
-      bool up = strcmp(d.ctr[i].status, "exited") && strcmp(d.ctr[i].status, "created");
-      h->a.add(up ? d.ctr[i].cpu : NAN);
-      h->b.add(up ? d.ctr[i].memMB : NAN);
+    if (Named* h = named(ctrH, MAX_CTR, d.ctr[i].name, false)) {
+      const bool up = strcmp(d.ctr[i].status, "exited") && strcmp(d.ctr[i].status, "created");
+      h->a.live = up ? d.ctr[i].cpu : NAN; h->b.live = up ? d.ctr[i].memMB : NAN;
     }
-  if (minute >= 0 && minute != sampleMinute) {  // a new minute: the last one's readings go into the long windows
-    static long from, to;  // static, for the capture-free lambda
-    from = sampleMinute;
-    to = minute;
-    if (from >= 0) forEachHist([](Hist& h) { h.minute(from, to); });
-    sampleMinute = minute;
-  }
-  if (!commit) return;
-  for (Hist* h : {ALL_HIST}) h->commit();
-  for (int i = 0; i < MAX_DISKS; i++) if (diskH[i].name[0]) { diskH[i].a.commit(); diskH[i].b.commit(); }
-  for (int i = 0; i < MAX_CTR; i++) if (ctrH[i].name[0]) { ctrH[i].a.commit(); ctrH[i].b.commit(); }
 }
 
-static void forEachHist(void (*fn)(Hist&)) {
-  for (Hist* h : {ALL_HIST}) fn(*h);
+// A new graph window: the points in hand were for the old one.
+static void clearHistory() {
+  for (Hist* h : {ALL_HIST}) h->clear();
   for (Named* pool : {diskH, ctrH})
-    for (int i = 0; i < MAX_CTR; i++) if (pool[i].name[0]) { fn(pool[i].a); fn(pool[i].b); }
+    for (int i = 0; i < MAX_CTR; i++) { pool[i].a.clear(); pool[i].b.clear(); }
 }
-static_assert(MAX_DISKS == MAX_CTR, "forEachHist walks both pools with one count");
-
-// Short graph window change: old points were spaced differently, so start the short rings over. The long windows
-// keep going.
-static void clearHistory() { forEachHist([](Hist& h) { h.clearShort(); }); }
-
-// The ring a graph shows for the current window: the short ring, or one of the long windows' tiers.
-static const Hist& shown(const Hist& h) {
-  static Hist none;  // a series with no readings yet
-  const int k = settings.graphMin == GRAPH_6H ? 0 : settings.graphMin == GRAPH_24H ? 1 : settings.graphMin == GRAPH_7D ? 2 : -1;
-  return k < 0 || h.fed ? h : h.tiers ? h.tiers->t[k] : none;
-}
-static int shortMin() { return std::min(graphMinutes(settings.graphMin), 60); }  // the short ring's window
-int uiGraphSlotMs() { return shortMin() * 60000 / HIST_N; }
+static_assert(MAX_DISKS == MAX_CTR, "clearHistory walks both pools with one count");
 
 // "last 15 min", "last 24 h", "last 7 days"
 static const char* windowText(char* buf, size_t n, const char* fmt) {
@@ -299,78 +232,6 @@ static const char* windowText(char* buf, size_t n, const char* fmt) {
   else snprintf(w, sizeof w, "%d days", m / 1440);
   snprintf(buf, n, fmt, w);
   return buf;
-}
-
-// ---------- history on the card (main.cpp reads and writes the file) ----------
-// The printer's temperatures (short ring and long tiers): the server series' history comes from the hub. ~12 KB.
-struct HistHeader { uint32_t magic, version; int32_t minute; uint8_t graphMin, pad[3]; };
-static constexpr uint32_t HIST_MAGIC = 0x54534948, HIST_VERSION = 2;  // "HIST"; 2: the printer's series only
-static constexpr size_t RING_BYTES = 8 + HIST_N * 4, SERIES_BYTES = RING_BYTES * 4,
-                        HIST_FILE = sizeof(HistHeader) + 2 * SERIES_BYTES;
-
-static uint8_t* putRing(uint8_t* p, const Hist* r) {
-  const int32_t hc[2] = {r ? r->head : 0, r ? r->count : 0};
-  memcpy(p, hc, 8);
-  if (r) memcpy(p + 8, r->v, HIST_N * 4);
-  else memset(p + 8, 0, HIST_N * 4);
-  return p + RING_BYTES;
-}
-static uint8_t* putSeries(uint8_t* p, const Hist& h) {
-  p = putRing(p, &h);
-  for (int k = 0; k < 3; k++) p = putRing(p, h.tiers ? &h.tiers->t[k] : nullptr);
-  return p;
-}
-static const uint8_t* getRing(const uint8_t* p, Hist& r) {
-  int32_t hc[2];
-  memcpy(hc, p, 8);
-  if (hc[0] >= 0 && hc[0] < HIST_N && hc[1] >= 0 && hc[1] <= HIST_N) {
-    r.head = hc[0]; r.count = hc[1]; r.sum = 0; r.n = 0;
-    memcpy(r.v, p + 8, HIST_N * 4);
-  }
-  return p + RING_BYTES;
-}
-static const uint8_t* getSeries(const uint8_t* p, Hist& h, bool shortToo) {
-  if (shortToo) getRing(p, h);
-  p += RING_BYTES;
-  int32_t counts[3];
-  for (int k = 0; k < 3; k++) memcpy(&counts[k], p + k * RING_BYTES + 4, 4);
-  if ((counts[0] || counts[1] || counts[2]) && !h.tiers) h.tiers = new Tiers();
-  for (int k = 0; k < 3; k++) p = h.tiers ? getRing(p, h.tiers->t[k]) : p + RING_BYTES;
-  return p;
-}
-
-uint8_t* uiHistorySave(size_t& len) {
-  len = 0;
-  if (sampleMinute < 0) return nullptr;  // no clock yet: the tiers can't be lined up
-  uint8_t* buf = (uint8_t*)malloc(HIST_FILE);
-  if (!buf) return nullptr;
-  const HistHeader hd = {HIST_MAGIC, HIST_VERSION, int32_t(sampleMinute), settings.graphMin, {}};
-  memcpy(buf, &hd, sizeof hd);
-  uint8_t* p = buf + sizeof hd;
-  for (Hist* h : {&hPrNoz, &hPrBed}) p = putSeries(p, *h);
-  len = HIST_FILE;
-  return buf;
-}
-
-bool uiHistoryLoad(const uint8_t* buf, size_t len, long minute) {
-  HistHeader hd;
-  if (len != HIST_FILE || minute < 0) return false;
-  memcpy(&hd, buf, sizeof hd);
-  if (hd.magic != HIST_MAGIC || hd.version != HIST_VERSION || hd.minute > minute) return false;
-  const bool sameShort = hd.graphMin == settings.graphMin || (hd.graphMin > 60 && settings.graphMin > 60);
-  const uint8_t* p = buf + sizeof hd;
-  for (Hist* h : {&hPrNoz, &hPrBed}) p = getSeries(p, *h, sameShort);
-  // The gap since the save: empty points in the long tiers, and in the short ring if it was kept.
-  static long from, to, gapSlots;
-  from = hd.minute;
-  to = minute;
-  gapSlots = sameShort ? std::min((to - from) * 60000 / uiGraphSlotMs(), long(HIST_N)) : 0;
-  forEachHist([](Hist& h) {
-    h.minute(from, to);
-    for (long i = 0; i < gapSlots; i++) h.push(NAN);
-  });
-  sampleMinute = minute;
-  return true;
 }
 
 // ---------- navigation state + tap targets ----------
@@ -397,7 +258,7 @@ static void hit(int x, int y, int w, int h, Act act, uint8_t arg, const char* na
 }
 
 enum Detail : uint8_t { DET_NONE, DET_GAUGE, DET_DISK, DET_CTR, DET_SETTINGS, DET_CAMERA, DET_PRINTS };
-static bool printsRead = false, lapsesRead = false;  // the History and Timelapses tabs read the card once per visit
+static bool lapsesRead = false;  // the Timelapses tab reads the card once per visit
 static Page page = PAGE_PC;
 static Detail detail = DET_NONE;
 static bool home = false;  // launcher showing; the apps keep their state underneath
@@ -502,9 +363,9 @@ void uiTap(int x, int y) {
         else netPage++;
         return;
       case ACT_CAM: detail = DET_CAMERA; return;
-      case ACT_PRINTS: prTab = PR_HISTORY; printsRead = false; return;
+      case ACT_PRINTS: prTab = PR_HISTORY; return;
       case ACT_SPTAB: spotifyOp(t.arg == 1 ? 102 : t.arg == 2 ? 103 : 104, 0); return;  // SPU_LIBRARY, _DEVICES, _SHEET_CLOSE
-      case ACT_PRTAB: prTab = t.arg; printsRead = lapsesRead = false; return;
+      case ACT_PRTAB: prTab = t.arg; lapsesRead = false; return;
       case ACT_HOME: home = true; return;
       case ACT_RADAR: radarOp(t.arg); return;
       case ACT_SPOTIFY: spotifyOp(t.arg, clampf((x - t.x - 12) / float(t.w - 24), 0, 1)); return;  // 12: the hit's padding
@@ -869,8 +730,8 @@ static void heroCard(int x, int y, int w, int h, const char* icon, uint32_t col,
   int ly = y + 136;
   if (!isnan(a.f)) { meter(x + 18, ly, w - 36, 14, a.f, sev(a.f * 100, 80, 95, C_CYAN)); ly += 30; }
   const int avail = y + h - 18 - ly, h1 = avail * 6 / 10 - 5, h2 = avail - h1 - 10, lw = w - 36;
-  chart(x + 18, ly, lw, h1, shown(*la.h), la.col, la.lo, la.hi, la.zoom, la.sqrtY);
-  chart(x + 18, ly + h1 + 10, lw, h2, shown(*lb.h), lb.col, lb.lo, lb.hi, lb.zoom, lb.sqrtY);
+  chart(x + 18, ly, lw, h1, *la.h, la.col, la.lo, la.hi, la.zoom, la.sqrtY);
+  chart(x + 18, ly + h1 + 10, lw, h2, *lb.h, lb.col, lb.lo, lb.hi, lb.zoom, lb.sqrtY);
   if (a.id != 255) hit(x, ly - 4, w, h1 + 9, ACT_GAUGE, a.id);
   if (b.id != 255) hit(x, ly + h1 + 5, w, h2 + 10, ACT_GAUGE, b.id);
 }
@@ -942,7 +803,7 @@ static void drawNasPage(const Data& d, bool on, bool unraidOn) {
   // square-root axis so normal traffic stays visible next to that peak.
   heroCard(M + 2 * (cw + GAP), TOP, cw, ch, ICON_SWAP_VERT_FILL, C_CYAN, "Network", nullptr,
            rateVal(on ? d.nasRx : NAN, "DOWN", C_CYAN), rateVal(on ? d.nasTx : NAN, "UP", C_PINK),
-           {&hRx, C_CYAN, 0, fmaxf(shown(hRx).max(), 1e6f), false, true}, {&hTx, C_PINK, 0, fmaxf(shown(hTx).max(), 1e6f), false, true});
+           {&hRx, C_CYAN, 0, fmaxf(hRx.max(), 1e6f), false, true}, {&hTx, C_PINK, 0, fmaxf(hTx.max(), 1e6f), false, true});
   const int by = TOP + ch + 12, bw = (BODY_W - GAP) / 2;
   barCard(M, by, bw, STATS_BOTTOM - by, ICON_MEMORY_ALT_FILL, C_VIOLET, "Memory", ram, 85, 95, G_NAS_RAM);
   barCard(M + bw + GAP, by, bw, STATS_BOTTOM - by, ICON_HARD_DRIVE_FILL, C_TEAL, "Array", arrayPct(d, unraidOn), 85, 95,
@@ -1359,49 +1220,19 @@ static void prProgress(const Printer& p, const tm* clock, char* left, size_t nl,
   }
 }
 
-// ---- print history: <card>/prints.csv, one line per finished or failed print (printer.cpp) ----
+// ---- print history: the hub's print log (Data.prints) ----
 // The printer app's History tab: the latest prints in a table, the totals and print hours per day over two weeks.
-static void drawPrints(const tm* clock) {
-  struct Row { long long start, end; bool ok; int layers; char name[48]; };
-  constexpr int SHOW = 8, DAYS = 14;
-  static Row rows[SHOW];  // newest last
-  static int nRows, total, failed;
-  static long long secs;
-  static float dayH[DAYS];  // hours printed per day, [DAYS - 1] = today (by when each print ended)
-  if (!printsRead) {
-    printsRead = true;
-    nRows = total = failed = 0;
-    secs = 0;
-    for (float& h : dayH) h = 0;
-    const time_t now = time(nullptr);
-    char path[160], line[160];
-    snprintf(path, sizeof path, "%s/prints.csv", cardDir);
-    if (FILE* f = fopen(path, "r")) {
-      while (fgets(line, sizeof line, f)) {
-        Row r{};
-        char result[12];
-        int name = 0;
-        if (sscanf(line, "%lld,%lld,%11[^,],%d,%n", &r.start, &r.end, result, &r.layers, &name) < 4 || !name) continue;
-        snprintf(r.name, sizeof r.name, "%s", line + name);
-        r.name[strcspn(r.name, "\r\n")] = 0;
-        r.ok = !strcmp(result, "FINISH");
-        total++;
-        failed += !r.ok;
-        secs += std::max(0LL, r.end - r.start);
-        const long long ago = (now - r.end) / 86400;
-        if (ago >= 0 && ago < DAYS) dayH[DAYS - 1 - ago] += std::max(0LL, r.end - r.start) / 3600.0f;
-        if (nRows == SHOW) memmove(rows, rows + 1, sizeof(Row) * (SHOW - 1));
-        rows[std::min(nRows++, SHOW - 1)] = r;
-      }
-      fclose(f);
-      nRows = std::min(nRows, SHOW);
-    }
-  }
+static void drawPrints(const PrintLog& L, const tm* clock) {
+  const int nRows = L.n, total = std::max(L.total, 0), failed = L.failed;
+  const uint32_t secs = L.secs;
+  const float* dayH = L.dayH;
+  constexpr int SHOW = PRINT_ROWS, DAYS = PRINT_DAYS;
   char buf[64];
   const int tw = 640, bodyH = STATS_BOTTOM - TOP;
   card(M, TOP, tw, bodyH);
   if (!total) {
-    text(M + tw / 2, TOP + bodyH / 2, "No prints recorded yet: each one is added when it ends.", F_BODY, C_DIM, middle_center);
+    text(M + tw / 2, TOP + bodyH / 2, L.total < 0 ? "Loading the print log from the hub..." : "No prints recorded yet: each one is added when it ends.",
+         F_BODY, C_DIM, middle_center);
   } else {
     const int x0 = M + 20, right = M + tw - 20, cName = x0 + 130, cTime = right - 170, hy = TOP + 26;
     label(x0, hy, "Ended", C_MUTED);
@@ -1410,7 +1241,7 @@ static void drawPrints(const tm* clock) {
     label(right, hy, "Result", C_MUTED, middle_right);
     const int rh = std::min(52, (STATS_BOTTOM - 8 - (hy + 18)) / SHOW);
     for (int i = 0; i < nRows; i++) {
-      const Row& r = rows[nRows - 1 - i];  // newest first
+      const PrintJob& r = L.rows[i];
       const int ry = hy + 18 + i * rh, cy = ry + rh / 2;
       spr.drawFastHLine(x0, ry, right - x0, C_GRID);
       time_t t = time_t(r.end);
@@ -1418,7 +1249,7 @@ static void drawPrints(const tm* clock) {
       strftime(buf, sizeof buf, "%m-%d %H:%M", &lt);
       text(x0, cy, buf, F_MONO, C_MUTED, middle_left);
       textFit(cName, cy, r.name, cTime - cName - 16, F_BODYB, C_TEXT, middle_left);
-      const int m = int((r.end - r.start) / 60);
+      const int m = int(r.secs / 60);
       snprintf(buf, sizeof buf, "%d:%02d", m / 60, m % 60);
       text(cTime, cy, buf, F_MONO, C_TEXT, middle_left);
       const int lw = label(right, cy, r.ok ? "Done" : "Failed", r.ok ? C_TEXT : C_CYAN, middle_right);
@@ -1478,7 +1309,7 @@ static void drawPrinterTemps(const Printer& p, bool on) {
   label(M + 20, cy + 22, buf, C_MUTED);
   for (int i = 0; i < 2; i++) {
     const int ly = cy + 40 + i * (lh + 12);
-    chart(M + 20, ly, BODY_W - 40, lh, shown(*t[i].h), t[i].c, 20, t[i].hi, true);
+    chart(M + 20, ly, BODY_W - 40, lh, *t[i].h, t[i].c, 20, t[i].hi, true);
     hit(M, ly, BODY_W, lh, ACT_GAUGE, t[i].id);
   }
 }
@@ -1719,7 +1550,7 @@ struct Series { const Hist* h; uint32_t col; float lo, hi; const char* name; con
 // One series: its value, min/avg/max chips, and a chart with dashed gridlines, their values at the right and the
 // time along the bottom. big: the single-series layout (112 px value); otherwise compact, for two stacked series.
 static void detailSeries(const Series& s, int x, int y, int w, int h, bool big) {
-  const Hist& hs = shown(*s.h);
+  const Hist& hs = *s.h;
   float mn = NAN, mx = NAN, sum = 0, now = NAN;
   int cnt = 0, first = -1;
   for (int i = 0; i < hs.count; i++) {
@@ -1731,8 +1562,7 @@ static void detailSeries(const Series& s, int x, int y, int w, int h, bool big) 
     mx = isnan(mx) ? top : fmaxf(mx, top);
     sum += v; cnt++;
   }
-  if (s.h->fed) now = s.h->live;
-  else for (int i = s.h->count - 1; i >= 0 && isnan(now); i--) now = s.h->at(i);  // the latest from the short ring
+  now = s.h->live;
   char num[16], buf[48];
   const char* u;
   int cy;  // where the chart card starts
@@ -1907,7 +1737,7 @@ static void applyOp(uint8_t op) {
       else if (op >= OP_START) settings.startPage = op - OP_START;
       else if (op >= OP_GRAPH) {
         settings.graphMin = GRAPH_OPTS[op - OP_GRAPH];
-        if (shortMin() != std::min(graphMinutes(before.graphMin), 60)) clearHistory();
+        if (settings.graphMin != before.graphMin) clearHistory();
       } else if (op >= OP_CLOCK) settings.clock24 = op - OP_CLOCK;
       else if (op >= OP_ROT) settings.rotateSec = ROT_OPTS[op - OP_ROT];
       else if (op >= OP_SLEEP) settings.sleepMin = SLEEP_OPTS[op - OP_SLEEP];
@@ -2206,9 +2036,10 @@ static char jfPicId[JF_STREAMS + JF_LATEST][36];
 
 // ---------- Server Stats history from the hub ----------
 int uiStatsGroup() {
-  if (detail == DET_GAUGE) return detailGauge < 5 ? 0 : detailGauge < 10 ? 1 : -1;  // the rest: the printer's
+  if (detail == DET_GAUGE) return detailGauge < 5 ? 0 : detailGauge < 10 ? 1 : 4;  // the rest: the printer's
   if (detail == DET_DISK) return 2;
   if (detail == DET_CTR) return 3;
+  if (detail == DET_NONE && !home && app == FN_PRINTER && prTab == PR_TEMPS) return 4;
   if (detail != DET_NONE || home || app != FN_STATS) return -1;
   return page == PAGE_PC ? 0 : page == PAGE_NAS ? 1 : page == PAGE_STORAGE ? 2 : page == PAGE_DOCKER ? 3 : -1;
 }
@@ -2227,6 +2058,7 @@ static Hist* fedHist(int group, const char* key) {
                           {"ram", &hNasRam}, {"rx_bps", &hRx}, {"tx_bps", &hTx}};
   if (group == 0) { for (const E& e : pc) if (!strcmp(e.k, key)) return e.h; return nullptr; }
   if (group == 1) { for (const E& e : nas) if (!strcmp(e.k, key)) return e.h; return nullptr; }
+  if (group == 4) return !strcmp(key, "noz") ? &hPrNoz : !strcmp(key, "bed") ? &hPrBed : nullptr;
   const char* slash = strrchr(key, '/');  // disks: "<name>/temp", "<name>/pct"; docker: "<name>/cpu", "<name>/mem_mb"
   if (!slash || (group != 2 && group != 3)) return nullptr;
   char name[28];
@@ -2238,18 +2070,18 @@ void uiHistFeed(int group, const char* key, const float* avg, const float* peak,
   Hist* h = fedHist(group, key);
   if (!h) return;
   if (!h->peak) {  // one block for every fed series' peaks (100+ KB: PSRAM)
-    constexpr int CAP = 12 + 4 * MAX_CTR;
+    constexpr int CAP = 14 + 4 * MAX_CTR;
     static float* pool = nullptr;
     static int used = 0;
     if (!pool) pool = new float[CAP * HIST_N];
     if (used >= CAP) return;
     h->peak = pool + HIST_N * used++;
   }
-  if (full || !h->fed) h->clearShort();
-  h->fed = true;
+  if (full) h->clear();
   for (int i = 0; i < n; i++) { h->peak[h->head] = peak[i]; h->push(avg[i]); }
 }
 
+bool uiPrintsWanted() { return detail == DET_NONE && !home && app == FN_PRINTER && prTab == PR_HISTORY; }
 bool uiJellyfinWanted() { return !home && app == FN_JELLYFIN; }
 bool uiNetworkWanted() { return !home && app == FN_NETWORK; }
 bool uiNetDevicesWanted() { return uiNetworkWanted() && netTab == 1; }
@@ -2771,7 +2603,6 @@ static bool radarAsked = false;
 static enum : uint8_t { RL_IDLE, RL_LOOKING, RL_NOTFOUND } radarLookup = RL_IDLE;
 
 bool uiRadarWanted() { return !home && app == FN_RADAR && !radarSheet; }
-bool uiRadarApp() { return !home && app == FN_RADAR; }
 
 bool uiRadarFrame(const LGFX_Sprite& pic, time_t t, int frame, int frames) {
   if (!sizeSprite(radarPic, pic.width(), pic.height())) return false;
@@ -3582,6 +3413,7 @@ static void drawLauncher(const Data& d, const Status& s, const tm* t) {
 }
 
 void uiDraw(const Data& d, const Status& s, const tm* clock, bool night, const SysInfo& sys) {
+  setLive(d, s);
   ensureFonts();
   // The palette is drawn as designed by day; night mode dims it by THEME_NIGHT relative to THEME_DAY. Every screen
   // paints its whole background each frame (each frame goes to the other of the two frame buffers anyway).
@@ -3620,7 +3452,7 @@ void uiDraw(const Data& d, const Status& s, const tm* clock, bool night, const S
     switch (prTab) {
       case PR_LIVE: drawPrinterPage(d, s, clock); break;
       case PR_TEMPS: drawPrinterTemps(d.pr, s.printer); break;
-      case PR_HISTORY: drawPrints(clock); break;
+      case PR_HISTORY: drawPrints(d.prints, clock); break;
       default: drawLapses();
     }
     static const char* const tabs[PR_TABS] = {"Live", "Temps", "History", "Timelapses"};

@@ -50,35 +50,37 @@ int main(int argc, char** argv) {
   spr.setColorDepth(lgfx::color_depth_t::rgb565_nonswapped);  // the panel's frame buffer format, so format bugs show here too
   spr.createSprite(W, H);
   printf("extra fonts: %d of 7 from sd/fonts\n", uiLoadExtraFonts("sd/fonts"));  // tools/mkfonts.py sd
-  uiSetCardDir(".pio/preview");  // container icons and print history (tools/preview_data.py), if any
+  uiSetCardDir(".pio/preview");  // container icons, photos and timelapses (tools/preview_data.py), if any
 
   Data d;
   Status st{true, true, true, true, true, true, true, true, true, true, true, true};
-  for (int k = 0; k < HIST_N * 5; k++) {  // 30 minutes, 5 readings per slot: idle, then a gaming session
-    int i = k / 5;
-    float t = i / float(HIST_N), game = sc == IDLE ? 0 : sc == HOT ? 1.1f : t > 0.45f ? 1 : 0;
-    if (sc == OFFLINE) st.pc = st.docker = st.printer = t < 0.8f;  // went down near the end: the graphs show the gap
-    // Printer: heats up halfway in, then prints (idle: finished, cooling down). Late enough that the disk/container
-    // history below doesn't push the heat-up out of the graph window.
-    float heat = sc == IDLE ? fmaxf(1.5f - t * 1.5f, 0) : fminf(fmaxf((t - 0.5f) * 8, 0), 1);
-    d.pr.noz = 26 + heat * 194 + (heat > 0.99f ? 1.5f * noise() : 0);
-    d.pr.bed = 25 + heat * 40 + 0.3f * noise();
-    d.pcCpu = 6 + game * 30 + 8 * sinf(i * 0.11f) * game + 4 * noise();
-    d.pcGpu = 3 + game * (88 + 6 * noise()) + 2 * noise();
-    d.pcCpuT = 38 + game * 22 * fminf((t - 0.45f) * 6, 1) + 2 * noise();
-    d.pcGpuT = 35 + game * 33 * fminf((t - 0.45f) * 4, 1) + noise();
-    float burst = sc == IDLE ? 0 : sc == HOT ? 1.6f : (i > 120 && i < 200) ? 1 : 0;  // a download
-    d.nasRx = (25 + burst * 640 + 15 * sinf(i * 0.2f) + 10 * noise()) * 1e6f;
-    d.nasTx = (8 + 30 * fmaxf(sinf(i * 0.05f), 0) + 4 * noise()) * 1e6f;
-    d.nasCpu = 10 + 25 * burst + 4 * noise();
-    d.nasCpuT = 62 + 12 * burst * fminf((i - 120) / 20.0f, 1) + 1.5f * noise();
-    d.nasGpu = 5 + 40 * burst + 3 * noise();  // Jellyfin transcode during the download
-    d.nasGpuT = 38 + 14 * burst * fminf((i - 120) / 15.0f, 1) + noise();
-    d.nasRam = 15 + 0.5f * noise();
-    uiSample(d, st, k % 5 == 4, 29000000L + k);  // each reading its own minute: ~30 h for the long windows
+  if (sc == OFFLINE) st.pc = st.docker = st.printer = false;  // their graphs end in a gap
+  {  // the hub's graph history: one point per slot, idle then a gaming session
+    static float v[14][HIST_N];  // pc 5, nas 7, printer 2
+    for (int i = 0; i < HIST_N; i++) {
+      float t = i / float(HIST_N), game = sc == IDLE ? 0 : sc == HOT ? 1.1f : t > 0.45f ? 1 : 0;
+      const bool off = sc == OFFLINE && t >= 0.8f;  // went down near the end: the graphs show the gap
+      // Printer: heats up halfway in, then prints (idle: finished, cooling down).
+      float heat = sc == IDLE ? fmaxf(1.5f - t * 1.5f, 0) : fminf(fmaxf((t - 0.5f) * 8, 0), 1);
+      float burst = sc == IDLE ? 0 : sc == HOT ? 1.6f : (i > 120 && i < 200) ? 1 : 0;  // a download
+      const float x[] = {6 + game * 30 + 8 * sinf(i * 0.11f) * game + 4 * noise(), 38 + game * 22 * fminf((t - 0.45f) * 6, 1) + 2 * noise(),
+                         3 + game * (88 + 6 * noise()) + 2 * noise(), 35 + game * 33 * fminf((t - 0.45f) * 4, 1) + noise(), 47 + noise(),
+                         10 + 25 * burst + 4 * noise(), 62 + 12 * burst * fminf((i - 120) / 20.0f, 1) + 1.5f * noise(),
+                         5 + 40 * burst + 3 * noise(),  // Jellyfin transcode during the download
+                         38 + 14 * burst * fminf((i - 120) / 15.0f, 1) + noise(), 15 + 0.5f * noise(),
+                         (25 + burst * 640 + 15 * sinf(i * 0.2f) + 10 * noise()) * 1e6f, (8 + 30 * fmaxf(sinf(i * 0.05f), 0) + 4 * noise()) * 1e6f,
+                         26 + heat * 194 + (heat > 0.99f ? 1.5f * noise() : 0), 25 + heat * 40 + 0.3f * noise()};
+      for (int k = 0; k < 14; k++) v[k][i] = off && (k < 5 || k >= 12) ? NAN : x[k];
+    }
+    const char* pcK[] = {"cpu", "cpu_t", "gpu", "gpu_t", "ram"};
+    const char* nasK[] = {"cpu", "cpu_t", "gpu", "gpu_t", "ram", "rx_bps", "tx_bps"};
+    for (int k = 0; k < 5; k++) uiHistFeed(0, pcK[k], v[k], v[k], HIST_N, true);
+    for (int k = 0; k < 7; k++) uiHistFeed(1, nasK[k], v[5 + k], v[5 + k], HIST_N, true);
+    uiHistFeed(4, "noz", v[12], v[12], HIST_N, true);
+    uiHistFeed(4, "bed", v[13], v[13], HIST_N, true);
   }
-  {  // the hub's history for the PC's CPU and the NAS's network: averages with brief spikes above them, which the
-     // long windows show as peak bands (the other series stay recorded locally, as before the hub)
+  {  // the PC's CPU and the NAS's network again, as averages with brief spikes above them: the long windows show the
+     // peaks as a band
     static float avg[HIST_N], peak[HIST_N];
     auto feed = [&](int group, const char* key, float base, float swing, float spike, int every) {
       for (int i = 0; i < HIST_N; i++) {
@@ -151,11 +153,39 @@ int main(int argc, char** argv) {
     if (sc == HOT && c.cpu > 10) x.cpu = 97;
   }
 
-  for (int k = 0; k < 600; k++) {  // ~10 min of disk + container history so their detail views have data
-    for (int i = 0; i < d.nDisks; i++) if (d.disks[i].temp > 0) d.disks[i].temp += 0.02f * sinf(k * 0.05f + i);
-    d.ctr[5].cpu = sc == IDLE ? 0.1f : sc == HOT ? 90 + 6 * noise() : 30 + 15 * sinf(k * 0.04f) + 5 * noise();  // Jellyfin
-    d.ctr[5].memMB = 3200 + k * 0.5f;
-    uiSample(d, st, k % 5 == 4, 29000000L + HIST_N * 5 + k);
+  {  // disk and container history from the hub, so their detail views have data
+    static float a[HIST_N], b[HIST_N];
+    char key[48];
+    for (int k = 0; k < d.nDisks; k++) {
+      for (int i = 0; i < HIST_N; i++) { a[i] = d.disks[k].temp + 0.6f * sinf(i * 0.05f + k) - 0.6f; b[i] = d.disks[k].pct; }
+      snprintf(key, sizeof key, "%s/temp", d.disks[k].name); uiHistFeed(2, key, a, a, HIST_N, true);
+      snprintf(key, sizeof key, "%s/pct", d.disks[k].name);  uiHistFeed(2, key, b, b, HIST_N, true);
+    }
+    for (int k = 0; k < d.nCtr; k++) {
+      const bool jf = k == 5;  // Jellyfin
+      for (int i = 0; i < HIST_N; i++) {
+        a[i] = !jf ? d.ctr[k].cpu : sc == IDLE ? 0.1f : sc == HOT ? 90 + 6 * noise() : 30 + 15 * sinf(i * 0.04f) + 5 * noise();
+        b[i] = d.ctr[k].memMB - (jf ? (HIST_N - i) * 0.8f : 0);
+      }
+      snprintf(key, sizeof key, "%s/cpu", d.ctr[k].name);    uiHistFeed(3, key, a, a, HIST_N, true);
+      snprintf(key, sizeof key, "%s/mem_mb", d.ctr[k].name); uiHistFeed(3, key, b, b, HIST_N, true);
+    }
+  }
+
+  {  // the hub's print log for the History tab (made up)
+    const struct { const char* name; int mins; bool ok; } jobs[] = {
+        {"Raspberry Pi case lid", 97, true}, {"Raspberry Pi case lid", 95, false}, {"Calibration cube", 18, true},
+        {"Headphone stand", 322, true}, {"Spool holder arm", 136, true}, {"Enclosure bezel v4", 498, true},
+        {"Enclosure bezel v3", 412, false}, {"Cable clips x12", 51, true}, {"Benchy_PLA_0.2mm_plate_1", 84, true}};
+    PrintLog& l = d.prints;
+    l.total = 0;
+    const uint32_t now = uint32_t(time(nullptr));
+    for (int k = 0; k < 9; k++) {  // newest first, one every 2 days 5 hours
+      const uint32_t end = now - k * (86400 * 2 + 3600 * 5), secs = jobs[k].mins * 60;
+      l.total++; l.failed += !jobs[k].ok; l.secs += secs;
+      if (k < 7) l.dayH[PRINT_DAYS - 1 - (now - end) / 86400] += secs / 3600.0f;
+      if (l.n < PRINT_ROWS) { PrintJob& j = l.rows[l.n++]; j.end = end; j.secs = secs; j.ok = jobs[k].ok; snprintf(j.name, sizeof j.name, "%s", jobs[k].name); }
+    }
   }
 
   // Jellyfin: two streams (one transcoding), the newest items and the library's size. No posters: their titles show.

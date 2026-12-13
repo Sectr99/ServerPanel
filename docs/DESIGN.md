@@ -33,7 +33,7 @@ Display | Night | a page per app (the tab it opens on, its options, its sources)
 | NAS (Glances) | 6 gauges (+ array) + NETWORK (down/up, sqrt axis, own peaks) + TEMPERATURE cards |
 | Storage (Unraid API) | array summary + disk rows (temp pill, "asleep" when spun down) |
 | Docker (Glances) | container rows (status dot, CPU %, memory), sorted by name |
-| Printer app (Bambu P1S) | Live: camera 620x348 + progress module + column (job, nozzle/bed with target meters, fans). Temps: both now + graphs. History: prints.csv table, totals, hours per day (14 days). Timelapses: the 6 newest `/timelapse` folders with their last frame (playback not yet) |
+| Printer app (Bambu P1S) | Live: camera 620x348 + progress module + column (job, nozzle/bed with target meters, fans). Temps: both now + graphs. History: the hub's print log in a table, totals, hours per day (14 days). Timelapses: the 6 newest `/timelapse` folders with their last frame (playback not yet) |
 | Weather Radar | 1000x528 map: place chip, conditions card (now + 2 forecast periods or "No NWS alerts"), alert banner, zoom (Local/Regional/Wide), frame time + loop bar, dBZ legend + credits |
 | Spotify | Dock tabs Now playing / Library / Devices. Player: art 420x420 left; right: state light + device, title (2 lines), artist / album, progress meter (tap or drag), times, 6 round buttons (like, shuffle, prev, play/pause lit, next, repeat), volume meter (drag; dimmed when the device has fixed volume) |
 | Jellyfin | Now playing: the first stream big (poster 200x300, state light + device, title, episode, tags for direct play / transcode and resolution, viewer, progress meter); right column: the second stream (+N more), the NAS's CPU and outgoing rate, library counts. Recently added: 14 posters, 2 rows of 7, newest 3 marked |
@@ -50,7 +50,7 @@ Display | Night | a page per app (the tab it opens on, its options, its sources)
 | Source | Protocol | Cadence | Task | Notes |
 |---|---|---|---|---|
 | Server stats (the hub: PC, NAS, Unraid, Docker) | hub `GET /api/v1/stats`, plain HTTP, Bearer token, keep-alive | 2 s | fetch (core 0, prio 1) | the hub polls LibreHardwareMonitor (5 sensors, 2 s), Glances (quicklook + network 2 s, sensors + GPU 6 s, containers 10 s) and the Unraid API (30 s); a source marked not `up` leaves the panel's last values, which its age checks blank |
-| Printer P1S | MQTT over TLS 8883, `device/<SN>/report`, `pushall` on connect | ~1 s pushes | printer (prio 1) | partial reports merged; paused while the radar app shows |
+| Printer P1S | the hub (`/api/v1/stats`, `printer`; the hub keeps one MQTT connection) | 2 s with the stats | fetch (prio 1) | the camera: TLS 6000 from the panel |
 | Printer camera | TLS 6000, 80-byte login, 16-byte header + JPEG | ~1 fps 1280x720 | printer-cam (prio 1) | only while printer page/full camera shows; decoded at 1/2 on core 0 |
 | Radar map | Esri World Dark Gray tiles (Base jpg + Reference png), HTTPS | once per place+zoom, kept | radar (idle prio) | CARTO now needs an API key (watermark) |
 | Radar frames | NOAA MRMS `conus_bref_qcd` WMS GetMap PNG, HTTPS, `TIME=` | 10 frames x 6 min, every 5 min | radar | CONUS only |
@@ -69,10 +69,10 @@ All panels poll on even wall-clock seconds and redraw on the second, so side-by-
 - Hand-over pattern for a new background source: own task + lock-protected slot + `xxxPump()` called from `loop()` that calls a `ui*` setter and returns "redraw?".
 
 ## Memory (internal RAM is the budget)
-- ~140 KB free after boot. mbedTLS allocates in PSRAM (allocator swapped in `setup()`), so a TLS connection costs ~10 KB of internal RAM, not ~35 KB (+30 KB per handshake) as before 2026-10-27. The older safeguards stay for now: MQTT pauses while the radar app shows; camera, radar and Spotify take turns.
+- ~140 KB free after boot. mbedTLS allocates in PSRAM (allocator swapped in `setup()`), so a TLS connection costs ~10 KB of internal RAM, not ~35 KB (+30 KB per handshake) as before 2026-10-27. The older safeguard stays for now: camera, radar and Spotify take turns.
 - Received TCP data queues in internal RAM (64 KB window per socket): a large fast download read by an idle-priority task dips it (Spotify album art did, to 40 KB; now 16 KB Range pieces).
 - Everything big lives in PSRAM: sprites (`setPsram(true)`), JSON (`JsonDocument doc(&psram)`), buffers (`ps_malloc`), structs over 4 KB (heap).
-- Library busy-waits (HTTPClient, PubSubClient) + the 5 s task watchdog: keep network timeouts under 5 s above idle priority.
+- Library busy-waits (HTTPClient) + the 5 s task watchdog: keep network timeouts under 5 s above idle priority.
 - The log's "RAM: new low" / "RAM free X KB, lowest Y KB" lines are the gauge. Healthy floor so far: ~66-75 KB before the PSRAM TLS swap; ~105 KB after (panel D, Spotify playing, printer connected).
 
 ## Extending

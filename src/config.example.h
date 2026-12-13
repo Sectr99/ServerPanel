@@ -35,10 +35,10 @@
 #define BL_DAY      160    // backlight PWM, 0-255
 #define BL_NIGHT    40     // backlight in night mode
 
-// --- 3D printer: Bambu Lab P1S over its LAN MQTT broker (printer.cpp). Leave PRINTER_IP empty to turn it off ---
-// IP and LAN access code: the printer's Settings > WLAN/Network. Serial number: Settings > Device.
+// --- 3D printer: Bambu Lab P1S. Its status comes from the hub ([printer] in hub.toml); the panels connect to its
+// camera themselves (printer.cpp). Leave PRINTER_IP empty to turn the printer off ---
+// IP and LAN access code: the printer's Settings > WLAN/Network.
 #define PRINTER_IP   "192.168.1.19"
-#define PRINTER_SN   ""
 #define PRINTER_CODE ""  // LAN access code
 // The one panel that saves a timelapse frame per layer to its microSD card (its chip MAC, as in ota.ini and the boot
 // log's "printer: panel" line); "" = none.

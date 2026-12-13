@@ -1,12 +1,9 @@
-// Bambu printer status over its LAN MQTT broker, plus its camera stream; see printer.cpp.
+// The Bambu printer's camera stream and the timelapse; see printer.cpp. Its status comes from the hub (main.cpp).
 #pragma once
 #include "ui.h"
 
-void printerBegin();          // starts the connection tasks; does nothing with PRINTER_IP empty
-void printerPause(bool on);   // from loop(): drop the MQTT connection while on (its TLS RAM goes to the radar)
-void printerRead(Printer& p); // from loop(): the latest state
-bool printerUp();             // connected and at least one report received
-uint32_t printerLastMs();     // millis() of the last report; 0 = never
+void printerBegin();          // starts the camera task; does nothing with PRINTER_IP empty
+void printerState(const Printer& p);  // the fetch task's, with each status from the hub: the timelapse follows the layers
 void printerCamWant(bool on); // from loop(): stream the camera while it's on screen (stops 30 s after it isn't)
 void printerSnapAllow(bool on);  // from loop(): a timelapse frame may open the camera now (no radar/Spotify link)
 void printerCamStop();        // stop now, skipping the 30 s linger (another TLS stream needs the RAM)

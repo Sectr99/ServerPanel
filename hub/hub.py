@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""ServerPanel hub: polls the PC, the NAS, the router and the Pi-holes once for every panel, keeps their history,
+"""ServerPanel hub: polls the PC, the NAS, the printer, the router and the Pi-holes once for every panel, keeps their history,
 serves it over HTTP.
 
 Standard library only. Design: docs/HUB.md. Run:  python hub.py --config /config/hub.toml
 Self-check:  python hub.py --selftest
 """
-import argparse, email.utils, hashlib, hmac, http.client, json, math, os, re, shutil, sqlite3, ssl, sys, threading, time, tomllib
+import argparse, email.utils, hashlib, hmac, http.client, json, math, os, re, shutil, socket, sqlite3, ssl, sys, threading, time, tomllib
 import urllib.error, urllib.parse, urllib.request
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 STARTED = time.time()
 STEP = 5          # s between router traffic readings (lined up with the clock)
 RATE_WINDOW = 15  # s: speeds are taken over at least this (the meter moves in whole MB above 10 GB)
@@ -58,6 +58,8 @@ class Store:
             self.db.execute("CREATE TABLE IF NOT EXISTS pihole_min (ts INTEGER, inst TEXT, total INTEGER, "
                             "blocked INTEGER, PRIMARY KEY (ts, inst))")
             self.db.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS prints (start INTEGER, end INTEGER PRIMARY KEY, state TEXT, "
+                            "layers INTEGER, name TEXT)")
             self.db.execute("CREATE TABLE IF NOT EXISTS stats_min (ts INTEGER, grp TEXT, key TEXT, avg REAL, max REAL, "
                             "PRIMARY KEY (grp, ts, key))")
 
@@ -146,6 +148,20 @@ def tag(x, name):
     return m.group(1) if m else ""
 
 
+def pin_check(store, name, pin, der):
+    """Trust on first use for a self-signed certificate: remember its SHA-256, then refuse a different one before any
+    password is sent (pin = the one hub.toml accepts instead)."""
+    fp = hashlib.sha256(der).hexdigest()
+    want = pin or store.get(f"{name}_cert")
+    if not want:
+        store.put(f"{name}_cert", fp)
+        log(f"{name}: certificate pinned, sha256 {fp}")
+    elif fp != want:
+        log(f"{name}: certificate changed to sha256 {fp}: refusing to log in. If the {name} really has a new one "
+            f"(a reset or firmware update), put  cert = \"{fp}\"  under [{name}] in hub.toml and restart.")
+        raise RuntimeError(f"{name.capitalize()} certificate changed")
+
+
 class Router(Source):
     def __init__(self, cfg, store):
         super().__init__("router")
@@ -196,15 +212,7 @@ class Router(Source):
             c.close()
 
     def check(self, der):
-        fp = hashlib.sha256(der).hexdigest()
-        want = self.pin or self.store.get("router_cert")
-        if not want:
-            self.store.put("router_cert", fp)
-            log(f"router: certificate pinned, sha256 {fp}")
-        elif fp != want:
-            log(f"router: certificate changed to sha256 {fp}: refusing to log in. If the router really has a new one "
-                f"(a reset or firmware update), put  cert = \"{fp}\"  under [router] in hub.toml and restart.")
-            raise RuntimeError("Router certificate changed")
+        pin_check(self.store, "router", self.pin, der)
 
     def traffic(self, slot):
         code, r = self.soap("DeviceConfig", "GetTrafficMeterStatistics")
@@ -480,6 +488,140 @@ class Unraid(Poller):
         self.disks, self.size_kb, self.free_kb = disks, size, free
 
 
+class Printer(Source):
+    """A Bambu P1 printer's LAN MQTT broker (TLS 8883, user bblp, the LAN access code): one connection for every panel.
+    Reports carry only what changed, so they're merged; a pushall on connect fills in everything once. Also the print
+    log: each print that ends goes into the prints table."""
+    FIELDS = {"nozzle_temper": "noz", "nozzle_target_temper": "noz_t", "bed_temper": "bed", "bed_target_temper": "bed_t",
+              "mc_percent": "pct", "mc_remaining_time": "mins", "layer_num": "layer", "total_layer_num": "layers",
+              "stg_cur": "stage", "print_error": "err", "spd_lvl": "speed", "gcode_state": "state", "subtask_name": "name"}
+    FANS = ("cooling_fan_speed", "big_fan1_speed", "big_fan2_speed")
+
+    def __init__(self, cfg, store, csv=None):
+        super().__init__("printer")
+        self.host, self.serial, self.code, self.store = cfg["host"], cfg["serial"], cfg["code"], store
+        self.pin = cfg.get("cert", "").lower().replace(":", "")
+        self.v, self.job = {}, None  # job: (start, name) of the print running
+        if csv and csv.exists() and not store.q("SELECT 1 FROM prints LIMIT 1"):  # the panels' old card log, once
+            rows = [l.split(",", 4) for l in csv.read_text(encoding="utf-8", errors="replace").splitlines()]
+            rows = [(int(r[0]), int(r[1]), r[2], int(r[3]), r[4]) for r in rows if len(r) == 5 and r[0].isdigit() and r[1].isdigit()]
+            store.db.executemany("INSERT OR IGNORE INTO prints VALUES (?, ?, ?, ?, ?)", rows)
+            store.db.commit()
+            log(f"printer: imported {len(rows)} prints from {csv.name}")
+
+    def run(self):
+        while True:
+            try:
+                self.session()
+            except (OSError, ValueError):
+                self.bad("No answer from the printer")
+            except Exception as e:
+                self.bad(str(e)[:47])
+            time.sleep(10)
+
+    def session(self):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE  # Bambu-signed: pinned instead (pin_check)
+        st = lambda x: len(x.encode()).to_bytes(2, "big") + x.encode()
+        with socket.create_connection((self.host, 8883), timeout=10) as raw, ctx.wrap_socket(raw) as s:
+            pin_check(self.store, "printer", self.pin, s.getpeercert(binary_form=True))
+            def send(t, body):
+                n, ln = len(body), b""
+                while True:  # MQTT's remaining-length varint
+                    ln += bytes([(n & 127) | (128 if n > 127 else 0)])
+                    n >>= 7
+                    if not n:
+                        break
+                s.sendall(bytes([t]) + ln + body)
+            send(0x10, st("MQTT") + b"\x04\xc2" + (60).to_bytes(2, "big") + st("serverpanel-hub") + st("bblp") + st(self.code))
+            t, body = self.packet(s)
+            if t != 0x20 or len(body) < 2 or body[1]:
+                raise RuntimeError(f"Printer refused the login ({body[1] if len(body) > 1 else '?'})")
+            send(0x82, b"\x00\x01" + st(f"device/{self.serial}/report") + b"\x00")
+            send(0x30, st(f"device/{self.serial}/request") + b'{"pushing":{"sequence_id":"0","command":"pushall"}}')
+            log(f"printer: connected to {self.host}")
+            pinged = time.time()
+            while True:
+                if time.time() - pinged >= 30:
+                    send(0xC0, b"")
+                    pinged = time.time()
+                try:
+                    t, body = self.packet(s)
+                except TimeoutError:
+                    if time.time() - self.ok_at > 90:
+                        raise RuntimeError("The printer stopped answering")
+                    continue
+                if t >> 4 == 3:  # PUBLISH (QoS 0 from the broker): topic, then the JSON
+                    n = int.from_bytes(body[:2], "big") + 2 + (2 if t & 6 else 0)
+                    self.report(json.loads(body[n:]))
+                self.good()  # any packet, a PINGRESP too: the connection is alive
+
+    @staticmethod
+    def packet(s):
+        """One MQTT packet: (type byte, body). Waits 5 s for it to start (TimeoutError), so the caller can ping."""
+        def exact(n):
+            b = b""
+            while len(b) < n:
+                c = s.recv(n - len(b))
+                if not c:
+                    raise ConnectionError("closed")
+                b += c
+            return b
+        s.settimeout(5)
+        t = exact(1)[0]  # nothing is read if this times out
+        s.settimeout(10)
+        n, shift = 0, 0
+        while True:
+            c = exact(1)[0]
+            n |= (c & 127) << shift
+            shift += 7
+            if c < 128:
+                break
+        return t, exact(n)
+
+    def report(self, r):
+        p = r.get("print")
+        if not isinstance(p, dict):
+            return  # other report types (system, info) carry nothing shown
+        for k, name in self.FIELDS.items():
+            if k in p:
+                self.v[name] = p[k]
+        if isinstance(p.get("vt_tray"), dict) and "tray_type" in p["vt_tray"]:
+            self.v["fil"] = p["vt_tray"]["tray_type"]
+        if any(k in p for k in self.FANS):  # strings "0".."15"; Bambu's app shows them in 10% steps
+            self.v["fan"] = [(int(p[k]) * 100 // 15 + 5) // 10 * 10 if k in p else f
+                             for k, f in zip(self.FANS, self.v.get("fan", [None] * 3))]
+        if "gcode_start_time" in p:
+            self.v["start"] = num(p["gcode_start_time"])
+        self.jobs()
+
+    def jobs(self):
+        state, now = self.v.get("state", ""), time.time()
+        busy = state in ("RUNNING", "PAUSE", "PREPARE")
+        if busy and not self.job:
+            start = self.v.get("start") or 0
+            self.job = (int(start if now - 7 * 86400 < start <= now else now), self.v.get("name", ""))
+            log(f"printer: print started: {self.job[1]}")
+        elif not busy and self.job:
+            if state in ("FINISH", "FAILED"):
+                self.store.q("INSERT OR REPLACE INTO prints VALUES (?, ?, ?, ?, ?)",
+                             (self.job[0], int(now), state, int(self.v.get("layers") or 0), self.job[1]))
+            log(f"printer: print {state}: {self.job[1]}")
+            self.job = None
+
+    def log(self, now):
+        """The History tab: totals, hours per day over 14 days ([13] = the last 24 h), the latest 8, newest first."""
+        rows = self.store.q("SELECT start, end, state, name FROM prints ORDER BY end DESC")
+        day_h = [0.0] * 14
+        for a, e, _, _ in rows:
+            ago = int((now - e) // 86400)
+            if 0 <= ago < 14:
+                day_h[13 - ago] += max(0, e - a) / 3600
+        return {"total": len(rows), "failed": sum(r[2] != "FINISH" for r in rows),
+                "secs": sum(max(0, e - a) for a, e, _, _ in rows), "day_h": [round(h, 2) for h in day_h],
+                "rows": [{"end": e, "secs": max(0, e - a), "ok": st == "FINISH", "name": n} for a, e, st, n in rows[:8]]}
+
+
 # The Server Stats graph windows: 360 slots each (the panels' HIST_N), lined up with the clock.
 HIST_N = 360
 WINDOWS = {"15m": 2.5, "30m": 5, "1h": 10, "6h": 60, "24h": 240, "7d": 1680}
@@ -503,6 +645,8 @@ class StatsHistory:
         if h.unraid and h.unraid.up(70):
             for d in h.unraid.disks:  # a spun-down disk's temperature is None: a gap
                 out += [("disks", d["name"] + "/temp", d["temp"]), ("disks", d["name"] + "/pct", d["pct"])]
+        if h.printer and h.printer.up(90):
+            out += [("printer", "noz", num(h.printer.v.get("noz"))), ("printer", "bed", num(h.printer.v.get("bed")))]
         if h.docker and h.docker.up(30):
             for c in h.docker.list:
                 if c["status"] not in ("exited", "created"):
@@ -572,7 +716,7 @@ class StatsHistory:
 
 # ---------- what the panels ask for ----------
 class Hub:
-    def __init__(self, cfg, store):
+    def __init__(self, cfg, store, csv=None):
         self.store = store
         self.router = Router(cfg["router"], store) if cfg.get("router", {}).get("host") else None
         self.pis = [PiHole(p, store, i + 1) for i, p in enumerate(p for p in cfg.get("pihole", []) if p.get("url"))]
@@ -583,10 +727,12 @@ class Hub:
         self.nas = NAS(nas) if nas.get("glances") else None
         self.docker = Docker(nas) if nas.get("glances") else None
         self.unraid = Unraid(nas) if nas.get("unraid") and nas.get("unraid_key") else None
+        pr = cfg.get("printer", {})
+        self.printer = Printer(pr, store, csv) if pr.get("host") and pr.get("code") else None
         self.history = StatsHistory(self, store)
 
     def sources(self):
-        return [s for s in (self.pc, self.nas, self.unraid, self.docker, self.router, *self.pis) if s]
+        return [s for s in (self.pc, self.nas, self.unraid, self.docker, self.printer, self.router, *self.pis) if s]
 
     def start(self):
         for s in self.sources():
@@ -667,7 +813,8 @@ class Hub:
                 "nas": part(self.nas, 10, **rnd(self.nas.v) if self.nas else {}),
                 "unraid": part(self.unraid, 70, **({"disks": self.unraid.disks, "array_size_kb": self.unraid.size_kb,
                                                      "array_free_kb": self.unraid.free_kb} if self.unraid else {})),
-                "docker": part(self.docker, 30, **({"containers": self.docker.list} if self.docker else {}))}
+                "docker": part(self.docker, 30, **({"containers": self.docker.list} if self.docker else {})),
+                "printer": part(self.printer, 90, **(self.printer.v if self.printer else {}))}
 
 
 def handler(hub, token):
@@ -703,12 +850,14 @@ def handler(hub, token):
                 out = hub.stats()
                 if a.get("hist"):
                     try:
-                        if a["hist"] not in ("pc", "nas", "disks", "docker") or a.get("window", "15m") not in WINDOWS:
+                        if a["hist"] not in ("pc", "nas", "disks", "docker", "printer") or a.get("window", "15m") not in WINDOWS:
                             raise ValueError
                         since = float(a.get("since") or 0)
                     except ValueError:
-                        return self.reply(400, {"error": "hist: pc, nas, disks or docker; window: " + ", ".join(WINDOWS)})
+                        return self.reply(400, {"error": "hist: pc, nas, disks, docker or printer; window: " + ", ".join(WINDOWS)})
                     out["hist"] = hub.history.window(a["hist"], a.get("window", "15m"), since, time.time()) | {"group": a["hist"]}
+                if a.get("prints") and hub.printer:  # ?prints=1: the print log, for the printer's History tab
+                    out["prints"] = hub.printer.log(time.time())
                 return self.reply(200, out)
             if path == "/api/v1/network":
                 return self.reply(200, hub.network())
@@ -805,6 +954,29 @@ def selftest():
     assert a["avg"][-61] is None and a["avg"][-60] is not None   # the hour before has no readings
     st = hb.stats()
     assert st["pc"] == {"up": False, "error": "Not set up"} and not st["docker"]["up"], st
+    # the printer: merged reports, a print ending goes into the log, MQTT packets split right
+    import tempfile
+    pr, now = Printer({"host": "x", "serial": "S", "code": "c"}, Store(":memory:")), time.time()
+    pr.report({"print": {"gcode_state": "RUNNING", "subtask_name": "cube", "nozzle_temper": 220.5,
+                         "cooling_fan_speed": "15", "gcode_start_time": str(int(now) - 600)}})
+    assert pr.v["noz"] == 220.5 and pr.v["fan"] == [100, None, None] and abs(pr.job[0] - (now - 600)) < 2
+    pr.report({"print": {"total_layer_num": 50, "big_fan1_speed": "7"}})
+    assert pr.v["fan"] == [100, 50, None] and pr.v["state"] == "RUNNING"
+    pr.report({"info": {}})  # not a print report: ignored
+    pr.report({"print": {"gcode_state": "FINISH"}})
+    lg = pr.log(time.time())
+    assert pr.job is None and lg["total"] == 1 and lg["failed"] == 0 and lg["rows"][0]["name"] == "cube"
+    assert lg["rows"][0]["ok"] and abs(lg["rows"][0]["secs"] - 600) < 3 and abs(lg["day_h"][13] - 600 / 3600) < 0.01
+    with tempfile.TemporaryDirectory() as d:
+        csv = Path(d) / "prints.csv"
+        csv.write_text("1700000000,1700003600,FINISH,100,a, with comma\n1700010000,1700011800,FAILED,20,b\njunk\n")
+        lg = Printer({"host": "x", "serial": "S", "code": "c"}, Store(":memory:"), csv).log(1700012000)
+        assert lg["total"] == 2 and lg["failed"] == 1 and lg["rows"][1]["name"] == "a, with comma" and lg["secs"] == 5400
+    a, b = socket.socketpair()
+    body = b"\x00\x03top" + b"x" * 200
+    a.sendall(b"\x30" + bytes([len(body) & 127 | 128, len(body) >> 7]) + body)
+    assert Printer.packet(b) == (0x30, body)
+    a.close(); b.close()
     print("selftest ok")
 
 
@@ -831,7 +1003,7 @@ def main():
     token = cfg.get("panel_token", "")
     if len(token) < 16:
         sys.exit(f"{cfg_path}: panel_token must be at least 16 characters (it is the panels' HUB_TOKEN).")
-    hub = Hub(cfg, Store(str(cfg_path.with_name("hub.db"))))
+    hub = Hub(cfg, Store(str(cfg_path.with_name("hub.db"))), cfg_path.with_name("prints.csv"))
     hub.start()
     port = int(cfg.get("port", 8787))
     log(f"serverpanel-hub {VERSION} on port {port}: " + ", ".join(s.name for s in hub.sources()))

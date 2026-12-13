@@ -25,12 +25,12 @@ Besides the server stats, the panel can be a weather radar, a Spotify controller
 - **Storage page (Unraid API, built into 7.2+, otherwise install the Unraid Connect plugin)**: Settings → Management Access → API Keys → create a key with read access to the array, then put it in `unraid_key` under `[nas]` in `hub.toml`. Disk temps come from Unraid's cache, so spun-down disks stay asleep.
 
 ## 3D printer (optional): Bambu Lab P1 series
-The printer page is built around the printer's camera (tap it for full screen), with progress, layers, time left and finish time underneath and nozzle/bed temperatures, fans, speed, filament and errors beside it. It reads the printer's local MQTT broker (TLS, port 8883) and its camera stream (TLS, port 6000). No cloud account or extra software is needed. The camera only streams while the page is on screen.
+The printer page is built around the printer's camera (tap it for full screen), with progress, layers, time left and finish time underneath and nozzle/bed temperatures, fans, speed, filament and errors beside it. The hub reads the printer's local MQTT broker (TLS, port 8883; `[printer]` in `hub.toml`), and each panel its camera stream (TLS, port 6000). No cloud account or extra software is needed. The camera only streams while the page is on screen.
 1. On the printer: Settings → WLAN/Network shows its IP and **Access Code**; Settings → Device shows its serial number.
 2. For the camera, turn on **LAN Only Liveview** in the printer's network settings.
 3. Put them in `PRINTER_IP`, `PRINTER_CODE` and `PRINTER_SN` in `src/config.h`, and give the printer a DHCP reservation. Leave `PRINTER_IP` empty to turn the page's connection off.
 
-Each panel opens its own connection to the printer. If connections keep dropping, the printer may be limiting how many local MQTT clients it accepts at once; try closing other local connections (another panel, the Elecrow screen, a Home Assistant integration).
+The hub keeps one MQTT connection for every panel. If it keeps dropping, the printer may be limiting how many local MQTT clients it accepts at once; try closing other local connections (the Elecrow screen, a Home Assistant integration).
 
 ## Weather radar
 A launcher app (also available as a panel Function) that loops the past hour of NOAA radar over a dark map, with Local / Regional / Wide zoom. It needs no accounts or keys:

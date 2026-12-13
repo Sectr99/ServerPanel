@@ -11,6 +11,13 @@ Where things stand, to resume from. Update this file at the end of a session. De
 
 Panel C was faulty and returned. IPs and MACs: comments in `ota.ini` (git-ignored). Flash any panel by IP: `pio run -e p4-ota -t upload --upload-port <ip>`. Location (radar ZIP) and settings are per panel.
 
+## New: the hub, step 4: the printer (2026-12-12; hub 0.4.0 written, not released or flashed yet)
+- The hub keeps one MQTT connection to the printer (`[printer]` in hub.toml: host, serial, code; certificate pinned on first use) and serves its status in `/api/v1/stats`, its nozzle/bed graph history like the server series, and the print log (`prints` table, `?prints=1`). A `prints.csv` next to hub.toml is imported once into an empty log (the panels' old card file).
+- Panels: no MQTT (PubSubClient removed); the printer arrives with the stats every 2 s. The camera and B's timelapse stay direct. No graph records on the panel any more: the tiers, the card history file and `uiSample` are gone (`setLive` keeps the detail's "Now"). Internal RAM use 71.1% -> 70.2% at build.
+- Cleanup: the 18 unused PC/NAS/Unraid/Pi-hole/router defines removed from config.h (backup in the session scratchpad); `PRINTER_SN` stays until it's copied into hub.toml.
+- Tested: hub self-test; a local hub against the real printer (state, temps, history); firmware build; preview.
+- Next: the user adds `[printer]` to hub.toml (and optionally a panel's prints.csv), release 0.4.0, update the container, flash B, then A and D.
+
 ## New: the hub, steps 2 and 3: server stats and graph history (2026-12-12)
 - Hub 0.2.0 (on Unraid, all panels on it): the hub polls the PC (LibreHardwareMonitor), the NAS (Glances, the Unraid API) and Docker; panels read `/api/v1/stats`. The PC/NAS addresses, sensor IDs and the Unraid key moved into `hub.toml`.
 - Hub 0.3.0 (tagged, to install on Unraid): records every server series every 2 s (the last hour in memory, minute avg/max in `stats_min` for 8 days) and serves the graph on screen with the stats (`?hist=&window=&since=`: the whole window first, then only new points). Long windows draw the minute peaks as a band; the detail's Max is the real peak. HTTP/1.1 keep-alive for the occasional `hub: stats -> HTTP -1`. Panels poll every 10 s while asleep; the card's history file holds only the printer series now (`HIST_VERSION` 2).

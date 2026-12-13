@@ -84,18 +84,6 @@ if __name__ == "__main__":
     radar(float(config("RADAR_LAT")), float(config("RADAR_LON")))
     get("http://i.scdn.co/image/ab67616d0000b273e8b066f70c206551210d902b", OUT / "spotify.jpg")
     print("spotify: album art saved")
-    # print history for the job card's list (made up: the panel writes the real one on its card)
-    jobs = [("Benchy_PLA_0.2mm_plate_1", 84, "FINISH", 284), ("Cable clips x12", 51, "FINISH", 96),
-            ("Enclosure bezel v3", 412, "FAILED", 640), ("Enclosure bezel v4", 498, "FINISH", 752),
-            ("Spool holder arm", 136, "FINISH", 210), ("Headphone stand", 322, "FINISH", 488),
-            ("Calibration cube", 18, "FINISH", 100), ("Raspberry Pi case lid", 95, "FAILED", 150),
-            ("Raspberry Pi case lid", 97, "FINISH", 150)]
-    end = int(time.time()) - 8 * (86400 * 2 + 3600 * 5)  # the last one ends today: the History tab charts two weeks
-    with open(OUT / "prints.csv", "w", newline="\n") as f:
-        for name, mins, result, layers in jobs:
-            f.write(f"{end - mins * 60},{end},{result},{layers},{name}\n")
-            end += 86400 * 2 + 3600 * 5
-    print("prints: sample history saved")
     if "--no-camera" not in sys.argv and config("PRINTER_IP"):
         camera(config("PRINTER_IP"), config("PRINTER_CODE"))
     # timelapses for the printer's Timelapses tab: the camera frame as every frame (the panel records real ones)

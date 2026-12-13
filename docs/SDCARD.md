@@ -9,13 +9,12 @@ Every panel has a card (8 GB SDHC). Everything works without one exactly as befo
 | Path | What | Written by |
 | --- | --- | --- |
 | `/fonts/<role>.vlw` | Japanese and accented glyphs behind each Inter size (36 MB). Loaded after the first frame (2.3 s on B) so they don't hold up the boot; until then those characters draw as boxes. | you: `python tools/mkfonts.py sd`, then `sd_upload.py` |
-| `/history/graphs.bin` | Every graph's history (~450 KB): the 15/30/60 min ring and the 6 h, 24 h and 7 d windows (360 points of 1, 4 and 28 minutes, lined up with the clock). Saved every 5 minutes, restored at boot once the clock is set, with the gap filled empty. | main.cpp (`historyCard`) |
 | `/logs/<date>.log` | Everything the firmware logs, each line stamped with the time (or `+seconds` since boot before the clock is set). Buffered in a 64 KB PSRAM ring, appended once a minute. | sdcard.cpp (`logOut`) |
 | `/logs/<date time>-crash.core` | A crash's core dump, copied off the `coredump` partition at the next boot (then erased), with the panic reason in the log. Decode as in CLAUDE.md (Hardware quirks). | sdcard.cpp (`sdCrashSave`) |
 | `/radar/<lat>_<lon>_<zoom>_base`, `_labels` | The radar map's built layers (raw 16-bit, 1.1 MB each), reused for 30 days: the map appears without fetching ~40 tiles. | radar.cpp |
 | `/radar/<lat>_<lon>_<zoom>_loop` | The last radar loop's PNG frames, shown on reopening if under an hour old while a fresh one loads. | radar.cpp |
 | `/spotify/art/<image id>`, `/spotify/cover/<image id>` | Decoded album art (with its tint) and library covers. Spotify never changes an image under an ID, so they never expire. | spotify.cpp |
-| `/prints.csv` | One line per finished or failed print: `start,end,FINISH\|FAILED,layers,name`. The Printer app's History tab. Every panel keeps its own. | printer.cpp |
+| `/prints.csv`, `/history/` | Left from before hub 0.4.0 (the print log and graph history are on the hub now): unused, safe to delete. Copy one panel's `prints.csv` next to the hub's `hub.toml` to import it. | |
 | `/timelapse/<start> <job>/<layer>.jpg` | A camera frame per layer, on the one panel named by `TIMELAPSE_MAC` in config.h (several would fight over the printer's camera). Grabbed from the live view if it's open, otherwise over a short connection while no radar or Spotify one is open. | printer.cpp |
 | `/jellyfin/<width>/<id>.raw` | Jellyfin posters, decoded (raw 16-bit), by size and item id; reused for 30 days. | panel |
 | `/icons/docker/<container name>.png` | A container's icon on the Docker page (any size, fitted; transparency works, on glass too). | you |

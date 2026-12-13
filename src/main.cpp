@@ -33,7 +33,7 @@ Data shared;
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint32_t fetchGen = 0;  // bumped after each fetch round (even a failed one): loop() redraws on change
 
-// ---------- fetching: the server stats come from the hub (hub/hub.py), which polls the PC and the NAS ----------
+// ---------- fetching: the server stats and the printer come from the hub (hub/hub.py) ----------
 static WiFiClient statsNet;  // kept alive: one request every 2 s
 static HTTPClient statsHttp;
 
@@ -60,6 +60,7 @@ static void upText(char* out, size_t n, long up) {
 static volatile int statsGroup = -1;
 static const char* volatile statsWin = "15m";
 static volatile bool statsFast = true;  // false while the screen sleeps: poll every 10 s instead of 2 s
+static volatile bool statsPrints = false;  // the printer's History tab shows: ask for the print log too
 constexpr int FEED_MAX = 2 * MAX_CTR;
 struct HistFeed {
   int group, n, count; bool full; const char* win;
@@ -70,7 +71,7 @@ static volatile bool feedReady = false;
 
 static void takeHistory(JsonObjectConst h, const char* win) {
   HistFeed& f = *histFeed;
-  f.group = h["group"] == "pc" ? 0 : h["group"] == "nas" ? 1 : h["group"] == "disks" ? 2 : 3;
+  f.group = h["group"] == "pc" ? 0 : h["group"] == "nas" ? 1 : h["group"] == "disks" ? 2 : h["group"] == "docker" ? 3 : 4;
   f.n = std::min<int>(h["n"] | 0, HIST_N);
   f.full = h["full"] | true;
   f.win = win;
@@ -100,8 +101,9 @@ static void fetchStats(Data& d) {
   lastGroup = group; lastWin = win;
   String url = String(HUB_URL) + "/api/v1/stats";
   const bool hist = group >= 0 && histFeed && !feedReady;
-  static const char* const GROUPS[] = {"pc", "nas", "disks", "docker"};
+  static const char* const GROUPS[] = {"pc", "nas", "disks", "docker", "printer"};
   if (hist) url += String("?hist=") + GROUPS[group] + "&window=" + win + "&since=" + String(since, 1);
+  if (statsPrints) url += hist ? "&prints=1" : "?prints=1";
   int code = -1;
   for (int attempt = 0; attempt < 2; attempt++) {
     const bool reused = statsNet.connected();
@@ -127,7 +129,31 @@ static void fetchStats(Data& d) {
     since = doc["hist"]["end"].as<double>();
   }
   const uint32_t now = millis();
-  JsonObjectConst pc = doc["pc"], nas = doc["nas"], un = doc["unraid"], dk = doc["docker"];
+  JsonObjectConst pc = doc["pc"], nas = doc["nas"], un = doc["unraid"], dk = doc["docker"], pr = doc["printer"];
+  if (pr["up"]) {
+    Printer& p = d.pr;
+    p.noz = num(pr["noz"]); p.nozT = num(pr["noz_t"]); p.bed = num(pr["bed"]); p.bedT = num(pr["bed_t"]);
+    p.pct = pr["pct"] | -1; p.mins = pr["mins"] | -1; p.layer = pr["layer"] | 0; p.layers = pr["layers"] | 0;
+    p.stage = pr["stage"] | -1; p.speed = pr["speed"] | 0; p.err = pr["err"] | 0;
+    for (int i = 0; i < 3; i++) p.fan[i] = pr["fan"][i] | -1;
+    strlcpy(p.state, pr["state"] | "", sizeof p.state);
+    strlcpy(p.name, pr["name"] | "", sizeof p.name);
+    strlcpy(p.fil, pr["fil"] | "", sizeof p.fil);
+    d.printerOk = now;
+    printerState(p);  // the timelapse follows the layers
+  }
+  if (JsonObjectConst pl = doc["prints"]) {
+    PrintLog& l = d.prints;
+    l.total = pl["total"] | 0; l.failed = pl["failed"] | 0; l.secs = pl["secs"] | 0;
+    for (int i = 0; i < PRINT_DAYS; i++) l.dayH[i] = pl["day_h"][i] | 0.0f;
+    l.n = 0;
+    for (JsonObjectConst r : pl["rows"].as<JsonArrayConst>()) {
+      if (l.n >= PRINT_ROWS) break;
+      PrintJob& j = l.rows[l.n++];
+      j.end = r["end"] | 0; j.secs = r["secs"] | 0; j.ok = r["ok"] | false;
+      strlcpy(j.name, r["name"] | "", sizeof j.name);
+    }
+  }
   if (pc["up"]) {
     d.pcCpu = num(pc["cpu"]); d.pcCpuT = num(pc["cpu_t"]); d.pcGpu = num(pc["gpu"]); d.pcGpuT = num(pc["gpu_t"]);
     d.pcRam = num(pc["ram"]);
@@ -541,39 +567,14 @@ static void sdWebBegin() {
   sdWeb.begin();
 }
 
-// Also the log (sdcard.h), flushed once a minute under the same rule, and a crash's core dump.
-// Graph history on the card, so a reboot or update doesn't blank the graphs: loaded once the clock is set (the long
-// windows line up with it), saved every 5 minutes (~450 KB) while no camera, radar or Spotify stream is open, since
-// writing during a big download wedged panel B's Wi-Fi link. A reboot loses at most the last few minutes.
-// ponytail: the save runs in loop() and holds the screen ~0.1-0.5 s; move it to a task if that ever shows.
-static void historyCard(long minute) {
-  static const char* const PATH = "/sdcard/history/graphs.bin";
-  static bool loaded = false;
-  static long savedAt = 0;
+// The log (sdcard.h), flushed to the card once a minute, and a crash's core dump: not while a camera, radar or Spotify
+// stream is open, since writing during a big download wedged panel B's Wi-Fi link.
+static void cardChores(long minute) {
   if (minute < 0 || !sdReady()) return;
-  if (!loaded) {
-    loaded = true;
-    savedAt = minute;
-    size_t len;
-    if (uint8_t* buf = sdLoadFile(PATH, len)) {
-      logOut.printf("history: %s from the card\n", uiHistoryLoad(buf, len, minute) ? "restored" : "not usable");
-      free(buf);
-    }
-    return;
-  }
   if (printerCamOpen() || radarOpen() || spotifyOpen() || (sdUploadMs && millis() - sdUploadMs < 10000)) return;
   sdCrashSave();  // once, now the clock can date it
   static long loggedAt = 0;
-  if (minute != loggedAt) { loggedAt = minute; sdLogFlush(); }  // the log, once a minute
-  if (minute - savedAt < 5) return;
-  savedAt = minute;
-  size_t len;
-  if (uint8_t* buf = uiHistorySave(len)) {
-    const uint32_t t0 = millis();
-    const bool ok = sdSaveFile(PATH, buf, len);
-    free(buf);
-    logOut.printf("history: %s %u KB in %u ms\n", ok ? "saved" : "couldn't save", unsigned(len / 1024), unsigned(millis() - t0));
-  }
+  if (minute != loggedAt) { loggedAt = minute; sdLogFlush(); }
 }
 
 // ---------- main ----------
@@ -631,7 +632,7 @@ static const tm* localNow(tm& t) {
 static char otaHost[24] = "";  // serverpanel-xxxx: set when OTA starts (mDNS), shown on About
 
 void loop() {
-  static uint32_t lastSample = 0, lastTick = 0, lastFlip = 0, lastTouch = 0, saveAt = 0;
+  static uint32_t lastTick = 0, lastFlip = 0, lastTouch = 0, saveAt = 0;
   static bool asleep = false;
   static Data d;  // static: too big for the loop task's stack now that it holds containers
 
@@ -686,6 +687,7 @@ void loop() {
   statsGroup = asleep ? -1 : uiStatsGroup();
   statsWin = uiStatsWindow();
   statsFast = !asleep;
+  statsPrints = !asleep && uiPrintsWanted();
   if (feedReady) {  // graph history from the hub (fetch task): only if it's still the window on screen
     const HistFeed& f = *histFeed;
     if (!strcmp(f.win, uiStatsWindow()))
@@ -694,12 +696,10 @@ void loop() {
     histNew = true;
   }
   bool posterNew = servicesPump();  // a Jellyfin poster arrived (Home shows the first stream's too)
-  // The camera, the radar and Spotify each need a TLS connection (~35 KB of internal RAM) on top of the printer's MQTT
-  // one; three at once ran the RAM out and wedged the link to the Wi-Fi co-processor until a reboot. So they take
+  // The camera, the radar and Spotify each need a TLS connection (~35 KB of internal RAM); three at once ran the RAM out and wedged the link to the Wi-Fi co-processor until a reboot. So they take
   // turns: opening one stops the others at once (no 30 s linger), and it only connects once they have closed.
   const bool idle = !asleep && !(sdUploadMs && now - sdUploadMs < 10000);  // and none mid-upload to the card
   const bool camOn = uiCamWanted() && idle, radarOn = uiRadarWanted() && idle, spotOn = uiSpotifyWanted() && idle;
-  printerPause(uiRadarApp() && !asleep);  // the radar gets MQTT's TLS RAM too; asleep, the printer's graph keeps going
   if (radarOn || spotOn) printerCamStop();
   if (camOn || spotOn) radarStop();
   if (camOn || radarOn) spotifyStop();
@@ -717,13 +717,13 @@ void loop() {
   // Redraw only when something on screen may have changed: new data, a camera frame, the minute, a touch. Those
   // that aren't a touch share a ~1/s budget, so a camera frame and a data round in the same second are one frame.
   // Each redraw writes ~1.2 MB into the PSRAM the display scans out of, so skipped ones matter.
-  static uint32_t seenFetch = 0, seenPrinter = 0, lastDraw = 0, followAt = 0;
+  static uint32_t seenFetch = 0, lastDraw = 0, followAt = 0;
   static time_t seenMin = 0;
   static bool pending = true;
-  uint32_t fetched = fetchGen, reported = printerLastMs();
+  uint32_t fetched = fetchGen;
   time_t minute = sec / 60;
-  pending |= histNew || camNew || radarNew || spotNew || fetched != seenFetch || minute != seenMin || (reported != seenPrinter && uiCamWanted());
-  seenFetch = fetched; seenPrinter = reported; seenMin = minute; histNew = false;
+  pending |= histNew || camNew || radarNew || spotNew || fetched != seenFetch || minute != seenMin;
+  seenFetch = fetched; seenMin = minute; histNew = false;
   if (tap) followAt = now + 200;  // a tapped key is highlighted until the next frame: draw again to clear it
   bool follow = followAt && int32_t(now - followAt) >= 0;
   // The Speed tab's chart scrolls smoothly: 5 frames a second while it shows (it moves ~3 px a second). A frame takes
@@ -733,7 +733,6 @@ void loop() {
   if (!draw && !tick) { delay(20); return; }
 
   portENTER_CRITICAL(&mux); d = shared; portEXIT_CRITICAL(&mux);
-  printerRead(d.pr);  // kept apart from shared: the fetch task writes all of shared back after each round
   servicesRead(d.jf, d.net);
   {  // the 5-minute chart slides toward its next point: the hub reads every 5 s and the panel fetches 1.5 s after,
      // both timed by the hub's clock
@@ -757,10 +756,10 @@ void loop() {
   }
   auto fresh = [&](uint32_t t, uint32_t maxAge) { return t && now - t < maxAge; };
   Status s{fresh(d.pcOk, 15000), fresh(d.nasOk, 15000), fresh(d.unraidOk, 90000), fresh(d.dockerOk, 45000),
-           WiFi.status() == WL_CONNECTED, d.jf.known, d.net.piKnown, d.net.routerKnown, printerUp(), printerCamUp(), radarUp(),
+           WiFi.status() == WL_CONNECTED, d.jf.known, d.net.piKnown, d.net.routerKnown, fresh(d.printerOk, 25000), printerCamUp(), radarUp(),
            spotifyUp()};
 
-  if (tick) {  // history keeps recording while the screen sleeps
+  if (tick) {
     // Internal RAM is the scarce kind (TLS, the Wi-Fi co-processor link): log each new low, to see what caused it.
     static uint32_t lowLogged = UINT32_MAX;
     uint32_t low = ESP.getMinFreeHeap();
@@ -770,11 +769,7 @@ void loop() {
     }
     lastTick = now;
     lastSec = sec;
-    bool commit = now - lastSample >= uint32_t(uiGraphSlotMs());  // 360 points per window
-    if (commit) lastSample = now;
-    const long minute = sec > 1700000000 ? long(sec / 60) : -1;
-    historyCard(minute);  // before the samples: the first one with a minute needs the restored history
-    uiSample(d, s, commit, minute);
+    cardChores(sec > 1700000000 ? long(sec / 60) : -1);
     if (settings.rotateSec && now - lastFlip >= settings.rotateSec * 1000UL) { uiNextPage(); lastFlip = now; draw = true; }
   }
 
@@ -812,8 +807,8 @@ void loop() {
   sys.uptimeS = now / 1000;
   sys.heapKB = ESP.getFreeHeap() / 1024;
   sys.psramKB = ESP.getFreePsram() / 1024;
-  const uint32_t oks[5] = {d.pcOk, d.nasOk, d.unraidOk, d.dockerOk, printerLastMs()};
-  for (int i = 0; i < 5; i++)  // the printer task can stamp a report just after `now` was read: count that as 0 s
+  const uint32_t oks[5] = {d.pcOk, d.nasOk, d.unraidOk, d.dockerOk, d.printerOk};
+  for (int i = 0; i < 5; i++)  // the fetch task can stamp a reply just after `now` was read: count that as 0 s
     sys.ageS[i] = !oks[i] ? UINT32_MAX : int32_t(now - oks[i]) > 0 ? (now - oks[i]) / 1000 : 0;
   uiDraw(d, s, clock, night, sys);
   present();

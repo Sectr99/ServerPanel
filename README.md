@@ -11,7 +11,7 @@ A 7" touchscreen for my desk that shows what my homelab is doing: my PC, my Unra
 *Some of the screens, rendered on a PC from the same UI code the panel runs (sample data).*
 
 - **Server stats:** CPU and GPU load and temperatures for the PC, plus the NAS's CPU, GPU, network, array, each disk (spun-down disks stay asleep) and every Docker container. The graphs cover 15, 30 or 60 minutes, or 6 hours, 24 hours or 7 days (the long history is kept on the microSD card). Tap any gauge, disk or container for a full-screen graph.
-- **3D printer:** a Bambu P1S's progress, temperatures and fans over its local MQTT, with the chamber camera streaming at about 1 frame a second, temperature graphs, a print history and timelapses. It needs no cloud account, and can wake the panel when a print finishes.
+- **3D printer:** a Bambu P1S's progress, temperatures and fans over its local MQTT (through the hub), with the chamber camera streaming at about 1 frame a second, temperature graphs, a print history and timelapses. It needs no cloud account, and can wake the panel when a print finishes.
 - **Weather radar:** the past hour of NOAA radar looped over a dark map, with current conditions, the forecast and NWS alerts. Pick the place by typing a US ZIP code on the panel.
 - **Spotify:** what's playing on any of your devices, with album art, playback controls, seeking, volume, your library, and switching between devices.
 - **Jellyfin:** who's watching what, on which device, direct play or transcoding, with progress; the newest additions as posters; the library's size.
@@ -52,7 +52,7 @@ C++ on the Arduino framework (on ESP-IDF), built with PlatformIO. Drawing uses [
 |---|---|
 | `src/main.cpp` | Hardware and network: display and touch drivers, a background task that polls the PC and NAS, settings saved in flash, night mode, Wi-Fi updates |
 | `src/ui.cpp` | Every screen and all navigation. It has no hardware code, so it also builds on a PC |
-| `src/printer.cpp` | The printer's MQTT client and camera stream |
+| `src/printer.cpp` | The printer's camera stream and timelapse |
 | `src/radar.cpp` | Map tiles, radar frames and weather downloads |
 | `src/spotify.cpp` | The Spotify Web API client |
 | `src/services.cpp` | Jellyfin and hub clients for the Jellyfin and Network apps |

@@ -1,9 +1,9 @@
-# Hub: design (step 1: Network; step 2: server stats)
+# Hub: design (step 1: Network; step 2: server stats; step 3: the printer)
 
 A small Docker container on the Unraid host that polls the homelab's sources once, keeps their history, and serves
 the panels everything they draw over plain HTTP with one token. Step 1 moved the Network app (router + Pi-holes) onto
-it, step 2 the Server Stats pages (PC, NAS, Unraid, Docker); later steps may move the radar, Spotify, Jellyfin and the
-printer's status the same way.
+it, step 2 the Server Stats pages (PC, NAS, Unraid, Docker), step 3 the printer's status (hub 0.4.0); later steps may
+move the radar, Spotify and Jellyfin the same way. The printer's camera stays a direct connection from the panels.
 
 ## Why
 
@@ -85,7 +85,8 @@ Not in step 1: Jellyfin (it shares `services.cpp` but stays direct until step 4)
 | `speed_min` | 1-minute averages and peaks | 90 days |
 | `pihole_10m` | 10-minute totals (queries, blocked) from each Pi-hole's `/api/history` | 90 days |
 | `pihole_min` | 1-minute totals per Pi-hole, counted from `/api/queries` for the minute just ended (`recordsFiltered`, and the blocked statuses in the list), picked by the Pi-hole's own clock (its `Date` header: Unraid's was 292 s off) and filed under the hub's minute | 48 h |
-| `stats_min` | Each Server Stats series' per-minute average and peak (`grp`, `key`: `pc`/`cpu`, `docker`/`jellyfin/cpu`...), for the 6 h to 7 d graph windows | 8 days |
+| `stats_min` | Each graph series' per-minute average and peak (`grp`, `key`: `pc`/`cpu`, `docker`/`jellyfin/cpu`, `printer`/`noz`...), for the 6 h to 7 d graph windows | 8 days |
+| `prints` | One row per print that finished or failed: `start, end, state, layers, name` (start from the printer's `gcode_start_time`). On first start with an empty table, a `prints.csv` next to `hub.toml` (the panels' old card log, same columns) is imported once | always |
 
 About 35,000 rows a day at 5 s: a few MB. Pruning runs hourly. Pi-hole keeps only 24 h itself; the hub's own table is
 what makes a 7-day query graph possible later.
@@ -172,17 +173,26 @@ the last ones it got. `null` = unknown (a spun-down disk's temperature, no GPU).
  "unraid": {"up": true, "error": "", "disks": [{"name": "disk1", "pct": 75.02, "size_tb": 9.999, "temp": null}],
             "array_size_kb": 39719878420.0, "array_free_kb": 9919878420.0},
  "docker": {"up": true, "error": "", "containers": [{"name": "jellyfin", "status": "running", "up_s": 21763,
-                                                     "cpu": 0.01, "mem_mb": 155.9}]}}
+                                                     "cpu": 0.01, "mem_mb": 155.9}]},
+ "printer": {"up": true, "error": "", "noz": 22.1, "noz_t": 0, "bed": 19.3, "bed_t": 0, "pct": 0, "mins": 0, "layer": 0,
+             "layers": 0, "stage": 0, "err": 0, "speed": 2, "state": "IDLE", "name": "", "fil": "PLA", "fan": [0, 0, 0]}}
 ```
 
-**Graph history** (hub 0.3.0): `?hist=pc|nas|disks|docker&window=15m|30m|1h|6h|24h|7d&since=<end>` adds that group's
+**Printer** (hub 0.4.0, `[printer]`: host, serial, LAN access code): one MQTT connection to the printer's LAN broker
+(TLS 8883, user `bblp`, certificate pinned on first use like the router's) instead of one per panel. Reports carry only
+what changed, so the hub merges them; a `pushall` on connect fills in everything once, and a ping every 30 s keeps the
+connection checked (`up` false after 90 s of silence). Fans in 10% steps as Bambu's app shows them. `?prints=1` adds
+`"prints"`, the print log for the History tab: `{"total", "failed", "secs", "day_h": [14 values, hours printed per
+day, the last the latest 24 h], "rows": [{"end", "secs", "ok", "name"}, 8, newest first]}`.
+
+**Graph history** (hub 0.3.0): `?hist=pc|nas|disks|docker|printer&window=15m|30m|1h|6h|24h|7d&since=<end>` adds that group's
 series to the reply as `"hist"`: `{"group", "end", "slot_s", "n", "full", "series": {"cpu": {"avg": [...], "max":
 [...]}}}`, 360 slots lined up with the clock (2.5 s, 5 s, 10 s, 1 min, 4 min, 28 min), oldest first, a slot covering
 `[t, t + slot)`, `null` = no reading. `max` is the slot's highest reading: the long windows draw it as a band over the
 average, so spikes don't vanish. With `since` = the `end` a panel already has, only the newer slots come (`full`:
 false); a `since` that doesn't line up, or is more than a window old, gets the whole window. Keys: `cpu`, `cpu_t`,
 `gpu`, `gpu_t`, `ram` (and `rx_bps`, `tx_bps` for the NAS); `<disk>/temp`, `<disk>/pct`; `<container>/cpu`,
-`<container>/mem_mb`. Full windows run 20-75 KB (Docker the largest); an update is a few KB.
+`<container>/mem_mb`; the printer's `noz`, `bed`. Full windows run 20-75 KB (Docker the largest); an update is a few KB.
 
 The hub records every series every 2 s (`StatsHistory`): the last hour in memory for the 15 min to 1 h windows (lost
 when the hub restarts; they refill as it runs) and each minute's average and peak in the `stats_min` table (8 days) for

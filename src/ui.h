@@ -20,6 +20,11 @@ struct Printer {
   uint32_t err = 0;
   char state[12] = "", name[48] = "", fil[12] = "";  // fil: external spool type, e.g. "PLA"
 };
+// The printer's History tab, from the hub's print log: totals, hours printed per day over two weeks ([13] = the last
+// 24 h), and the latest prints, newest first. total < 0: not fetched yet.
+constexpr int PRINT_ROWS = 8, PRINT_DAYS = 14;
+struct PrintJob { uint32_t end, secs; bool ok; char name[48]; };
+struct PrintLog { int total = -1, failed = 0; uint32_t secs = 0; float dayH[PRINT_DAYS] = {}; int n = 0; PrintJob rows[PRINT_ROWS]; };
 // Jellyfin app: what's playing on the media server, what was added, the library's size (services.cpp polls the API).
 // Posters: JF_STREAMS slots of JF_BIG_W x JF_BIG_H for the streams, then JF_LATEST of JF_POSTER_W x JF_POSTER_H for the
 // newest items; the task decodes one at a time (uiPosterDecode) and hands it over with the item id it shows.
@@ -92,9 +97,10 @@ struct Data {
   Disk disks[MAX_DISKS]; int nDisks = 0;
   double arraySizeKB = 0, arrayFreeKB = 0;
   Container ctr[MAX_CTR]; int nCtr = 0;  // sorted by name
-  uint32_t pcOk = 0, nasOk = 0, unraidOk = 0, dockerOk = 0;  // millis() of last success
+  uint32_t pcOk = 0, nasOk = 0, unraidOk = 0, dockerOk = 0, printerOk = 0;  // millis() of last success
   Printer pr;
-  Jellyfin jf;  // these three come from their own tasks: loop() copies them in after taking shared
+  PrintLog prints;
+  Jellyfin jf;  // these two come from their own tasks: loop() copies them in after taking shared
   NetStats net;
 };
 
@@ -104,27 +110,20 @@ enum Page { PAGE_PC, PAGE_NAS, PAGE_STORAGE, PAGE_DOCKER, PAGE_PRINTER, PAGE_COU
 constexpr int STATS_PAGES = PAGE_PRINTER;
 
 // jellyfin, pihole, router: that source's last answer (services.cpp) was a good one.
-// printer: connected to the printer's MQTT broker and it has sent a report. cam: a camera frame arrived in the last 5 s.
+// printer: the hub has the printer's MQTT connection up. cam: a camera frame arrived in the last 5 s.
 // radar: the radar loop was fetched from NOAA in the last 15 min. spotify: Spotify's last answer was a good one.
 struct Status { bool pc, nas, unraid, docker, wifi, jellyfin, pihole, router, printer, cam, radar, spotify; };
 
 extern LGFX_Sprite spr;  // the frame being drawn
 
-// Call every frame; commit = close this graph slot (every uiGraphSlotMs()); minute = minutes since 1970, or -1 until
-// the clock is set (the long graph windows wait for it).
-void uiSample(const Data& d, const Status& s, bool commit, long minute);
-int uiGraphSlotMs();
-// Graph history to and from the card (main.cpp does the file): a malloc'd buffer (nullptr before the clock is set),
-// and back. Load once the clock is set; it fills the time since the save with empty points.
-uint8_t* uiHistorySave(size_t& len);
-// Server Stats history from the hub (main.cpp fetches it with the stats): the group the screen draws (0 PC, 1 NAS,
-// 2 disks, 3 Docker; -1 none) and the graph window as the hub names it ("15m" ... "7d").
+// Graph history from the hub (main.cpp fetches it with the stats): the group the screen draws (0 PC, 1 NAS,
+// 2 disks, 3 Docker, 4 printer; -1 none) and the graph window as the hub names it ("15m" ... "7d").
 int uiStatsGroup();
 const char* uiStatsWindow();
 // One series' new points, oldest first, each with its slot's peak (NaN = none); full = the whole window (replaces what
-// the series had). key: "cpu", "rx_bps", "disk1/temp", "jellyfin/mem_mb"...; from then on it ignores local readings.
+// the series had). key: "cpu", "rx_bps", "disk1/temp", "jellyfin/mem_mb", "noz"...
 void uiHistFeed(int group, const char* key, const float* avg, const float* peak, int n, bool full);
-bool uiHistoryLoad(const uint8_t* buf, size_t len, long minute);
+bool uiPrintsWanted();  // the printer's History tab shows: main.cpp asks the hub for the print log with the stats
 // Settings adjustable on the panel (gear icon), saved to flash by main.cpp. First-boot defaults: config.h.
 struct Settings {
   uint8_t version;                // bump if this layout changes, so an old saved copy is ignored
@@ -224,7 +223,6 @@ void uiRadarWeather(const Weather& w);  // from the drawing task: the latest wea
 // From the drawing task: the next frame of the loop (t = its time; frame of frames). Returns uiRadarWanted().
 bool uiRadarFrame(const LGFX_Sprite& pic, time_t t, int frame, int frames);
 bool uiRadarWanted();        // the radar map is showing (not one of its sheets)
-bool uiRadarApp();           // the radar app is showing: the map or one of its sheets
 const char* uiTakeRadarZip();  // a ZIP the user entered, once, for radar.cpp to look up; else nullptr
 // radar.cpp's answer to that lookup: ok = found (place e.g. "Kansas City, MO"), else not found or no network.
 void uiRadarPlace(bool ok, const char* zip, float lat, float lon, const char* place);
