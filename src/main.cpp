@@ -25,11 +25,11 @@
 #include "sdcard.h"
 
 // The loop task draws the UI: LovyanGFX copies each VLW glyph to the stack (alloca), and one digit of the Home
-// clock is ~7.4 KB, which overflowed the default 8 KB stack.
-SET_LOOP_TASK_STACK_SIZE(24 * 1024);
+// clock is ~7.4 KB, which overflowed the default 8 KB stack. Peak use measured ~9 KB.
+SET_LOOP_TASK_STACK_SIZE(18 * 1024);
 
 // ---------- shared data (fetch task writes, UI reads) ----------
-Data shared;
+Data& shared = psNew<Data>();  // PSRAM: ~10 KB
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint32_t fetchGen = 0;  // bumped after each fetch round (even a failed one): loop() redraws on change
 
@@ -198,7 +198,7 @@ static void fetchStats(Data& d) {
 static void fetchTask(void*) {
   // Not on the stack: Data is ~10 KB, and on this 12 KB stack it left too little for an HTTP error's log line (all
   // three panels crashed when the hub restarted). PSRAM, since internal RAM is the scarce kind.
-  Data& d = *new (ps_malloc(sizeof(Data))) Data();
+  Data& d = psNew<Data>();
   bool wasUp = false;
   for (;;) {
     uint32_t t0 = millis();
@@ -615,6 +615,7 @@ void setup() {
   // Flash writes stall the PSRAM the panel scans out of, so the screen flickers (teal) during an update: go dark
   // instead. loop() sets the backlight again on its next frame if the update fails; on success the board reboots.
   ArduinoOTA.onStart([] { ledcWrite(BL_PIN, 0); logOut.println("OTA: update starting"); });
+  ArduinoOTA.onProgress([](unsigned, unsigned) { feedLoopWDT(); });  // an update runs inside loop() for ~1 min
   ArduinoOTA.onEnd([] { logOut.println("OTA: done, rebooting"); });
   ArduinoOTA.onError([](ota_error_t e) { logOut.printf("OTA: error %d\n", e); });
   configTzTime(TZ_INFO, "pool.ntp.org", "time.nist.gov");
@@ -622,7 +623,11 @@ void setup() {
   printerBegin();
   radarBegin();
   spotifyBegin();
-  xTaskCreatePinnedToCore(fetchTask, "fetch", 12288, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(fetchTask, "fetch", 8192,  // peak ~2.6 KB
+                           nullptr, 1, nullptr, 0);
+  // loop() under the 5 s task watchdog: a hang (panel B froze once, 2026-12-12, and its log was lost) becomes a crash
+  // with a core dump of where it was stuck, and a reboot, instead of a frozen screen.
+  enableLoopWDT();
 }
 
 // The local time, or nullptr until NTP has set the clock. Not getLocalTime(&t, 0): with no wait it gives up without
@@ -638,7 +643,7 @@ static char otaHost[24] = "";  // serverpanel-xxxx: set when OTA starts (mDNS), 
 void loop() {
   static uint32_t lastTick = 0, lastFlip = 0, lastTouch = 0, saveAt = 0;
   static bool asleep = false;
-  static Data d;  // static: too big for the loop task's stack now that it holds containers
+  static Data& d = psNew<Data>();  // ~10 KB: not on the loop task's stack, and PSRAM
 
   static bool otaUp = false;
   if (WiFi.status() == WL_CONNECTED) {  // OTA needs the network: start it on the first connection
@@ -771,6 +776,16 @@ void loop() {
     if (low + 2048 < lowLogged) {
       lowLogged = low;
       logOut.printf("RAM: new low %u KB (free now %u KB)\n", unsigned(low / 1024), unsigned(ESP.getFreeHeap() / 1024));
+    }
+    static uint32_t stacksAt = 0;  // every 10 min: each task's least free stack, to size them
+    if (now - stacksAt >= 600000) {
+      stacksAt = now;
+      char line[160];
+      int n = snprintf(line, sizeof line, "stacks free:");
+      for (const char* name : {"loopTask", "fetch", "printer-cam", "radar", "services", "spotify"})
+        if (TaskHandle_t h = xTaskGetHandle(name))
+          n += snprintf(line + n, sizeof line - n, " %s %u", name, unsigned(uxTaskGetStackHighWaterMark(h)));
+      logOut.println(line);
     }
     lastTick = now;
     lastSec = sec;

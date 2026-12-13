@@ -167,8 +167,8 @@ int uiLoadExtraFonts(const char* dir) {
 // Every graph comes from the hub (uiHistFeed): the ring holds the current window's points as the hub made them (each
 // the mean of its slot's readings), with each slot's peak alongside for the long windows' band.
 struct Hist {
-  float v[HIST_N]; int head = 0, count = 0;
-  float* peak = nullptr;  // in the shared pool, made on the first feed
+  float *v = nullptr, *peak = nullptr;  // HIST_N each, in the PSRAM pool, made on the first feed
+  int head = 0, count = 0;
   float live = NAN;  // the latest reading (the newest point can be 28 minutes old)
   float peakAt(int i) const { return peak[(head - count + i + HIST_N) % HIST_N]; }
   bool peaks() const;  // a long window with peaks to show
@@ -288,6 +288,11 @@ void uiShowPage(Page p) {  // PAGE_COUNT = launcher; PAGE_PRINTER = the printer 
 void uiShowLauncher() { home = true; detail = DET_NONE; }
 static bool jfPlaying = false;  // as last drawn: Jellyfin's Auto tab opens on Now playing only then
 // An app opens on its main screen (no sheet left open from last time), on the tab its settings page picked.
+// The settings menu: general sections, a page per app, About.
+enum : uint8_t { SEC_DISPLAY, SEC_NIGHT, SEC_STATS, SEC_PRINTER, SEC_RADAR, SEC_SPOTIFY, SEC_JELLYFIN, SEC_NETWORK, SEC_ABOUT,
+                 SEC_COUNT };
+static uint8_t section = SEC_DISPLAY;
+
 static void openApp(uint8_t fn) {
   home = false;
   app = fn;
@@ -351,7 +356,12 @@ void uiTap(int x, int y) {
         detail = DET_GAUGE; detailGauge = t.arg; return;
       case ACT_DISK: detail = DET_DISK; snprintf(detailName, sizeof detailName, "%s", t.name); return;
       case ACT_CTR: detail = DET_CTR; snprintf(detailName, sizeof detailName, "%s", t.name); return;
-      case ACT_SETTINGS: detail = DET_SETTINGS; dropOpen = false; return;
+      case ACT_SETTINGS:  // an app's gear opens on its page
+        if (!home) {
+          static const uint8_t SEC_OF[FN_COUNT] = {SEC_STATS, SEC_JELLYFIN, SEC_DISPLAY, SEC_NETWORK, SEC_RADAR, SEC_SPOTIFY, SEC_PRINTER};
+          section = SEC_OF[app];
+        }
+        detail = DET_SETTINGS; dropOpen = false; return;
       case ACT_SET: return;
       case ACT_APP: openApp(t.arg); return;
       case ACT_JFTAB: jfTab = t.arg; return;
@@ -656,16 +666,22 @@ static void statusBar(const tm* t, bool wifi, const char* icon, uint32_t accent,
   }
 }
 
-// The dock along the bottom: the Home button, then a pill per tab, the current one lit with an orange dot.
-static void dock(const char* const* labels, int n, int sel, Act act) {
-  spr.fillRect(0, TAB_Y, W, TAB_H, C_BG);
-  spr.drawFastHLine(0, TAB_Y, W, C_LINE);
+// The dock's Home button, at the bottom left: returns its right edge.
+static int homeButton() {
   const int cy = TAB_Y + TAB_H / 2, hx = M + 24;
   spr.fillSmoothCircle(hx, cy, 24, C_BLUE);
   for (int k = 0; k < 4; k++)
     spr.fillSmoothRoundRect(hx - 9 + k % 2 * 11, cy - 9 + k / 2 * 11, 7, 7, 2, k == 3 ? C_CYAN : C_TEXT);
   hit(0, TAB_Y, hx + 30, TAB_H, ACT_HOME, 0);
-  int x = hx + 40;
+  return hx + 24;
+}
+
+// The dock along the bottom: the Home button, then a pill per tab, the current one lit with an orange dot.
+static void dock(const char* const* labels, int n, int sel, Act act) {
+  spr.fillRect(0, TAB_Y, W, TAB_H, C_BG);
+  spr.drawFastHLine(0, TAB_Y, W, C_LINE);
+  const int cy = TAB_Y + TAB_H / 2;
+  int x = homeButton() + 16;
   char buf[32];
   for (int i = 0; i < n; i++) {
     upcase(buf, sizeof buf, labels[i]);
@@ -1685,10 +1701,6 @@ enum Op : uint8_t {
   OP_RZOOM = 136,   // + zoom
   OP_FUNC = 200,    // + Function (dropdown list entries; keep last)
 };
-// The settings menu: general sections, a page per app, About.
-enum : uint8_t { SEC_DISPLAY, SEC_NIGHT, SEC_STATS, SEC_PRINTER, SEC_RADAR, SEC_SPOTIFY, SEC_JELLYFIN, SEC_NETWORK, SEC_ABOUT,
-                 SEC_COUNT };
-static uint8_t section = SEC_DISPLAY;
 static const uint8_t NET_PAUSE_OPTS[] = {1, 5, 30, 60};
 static bool isDropOption(uint8_t op) { return op >= OP_FUNC; }
 static const uint8_t SLEEP_OPTS[] = {0, 5, 10, 30, 60}, ROT_OPTS[] = {0, 15, 30, 60}, GRAPH_OPTS[] = {15, 30, 60, GRAPH_6H, GRAPH_24H, GRAPH_7D};
@@ -2068,13 +2080,14 @@ static Hist* fedHist(int group, const char* key) {
 void uiHistFeed(int group, const char* key, const float* avg, const float* peak, int n, bool full) {
   Hist* h = fedHist(group, key);
   if (!h) return;
-  if (!h->peak) {  // one block for every fed series' peaks (100+ KB: PSRAM)
+  if (!h->v) {  // one block for every fed series' points and peaks (~270 KB: PSRAM, by malloc's size rule)
     constexpr int CAP = 14 + 4 * MAX_CTR;
     static float* pool = nullptr;
     static int used = 0;
-    if (!pool) pool = new float[CAP * HIST_N];
+    if (!pool) pool = new float[CAP * 2 * HIST_N];
     if (used >= CAP) return;
-    h->peak = pool + HIST_N * used++;
+    h->v = pool + 2 * HIST_N * used++;
+    h->peak = h->v + HIST_N;
   }
   if (full) h->clear();
   for (int i = 0; i < n; i++) { h->peak[h->head] = peak[i]; h->push(avg[i]); }
@@ -2251,7 +2264,7 @@ static void drawJellyfin(const Data& d, const Status& s, const tm* clock) {
   char sub[24] = "";
   if (j.nStreams) snprintf(sub, sizeof sub, j.nStreams == 1 ? "1 stream" : "%d streams", j.nStreams);
   statusBar(clock, s.wifi, "", 0, "Jellyfin / " NAS_NAME, j.nStreams ? sub : nullptr, j.nStreams ? C_GREEN : 0,
-            s.jellyfin || !jfSetUp(j), *j.error ? j.error : "Offline");
+            s.jellyfin || !jfSetUp(j), *j.error ? j.error : "Offline", false, true);
   static const char* const tabs[] = {"Now playing", "Recently added"};
   dock(tabs, 2, jfTab, ACT_JFTAB);
   if (!jfSetUp(j)) { centreNote("Set JELLYFIN_URL and JELLYFIN_KEY in config.h"); return; }
@@ -2520,20 +2533,20 @@ static void drawNetwork(const Data& d, const Status& s, const tm* clock) {
   char sub[40] = "";
   if (netTab == 2) {
     statusBar(clock, s.wifi, "", 0, "Network / Speed", n.routerKnown ? (netWin ? "From the hub" : "Live / every 5 s") : nullptr, C_GREEN,
-              s.router || !*HUB_URL, *n.routerError ? n.routerError : "Offline");
+              s.router || !*HUB_URL, *n.routerError ? n.routerError : "Offline", false, true);
   } else if (netTab) {
     const int pages = (n.nDevs + 7) / 8;
     if (pages > 1) snprintf(sub, sizeof sub, "%d devices / page %d of %d", n.nDevs, netPage % pages + 1, pages);
     else if (n.nDevs) snprintf(sub, sizeof sub, "%d devices", n.nDevs);
     statusBar(clock, s.wifi, "", 0, "Network / Router", *sub ? sub : nullptr, *sub ? C_GREEN : 0,
-              s.router || !*HUB_URL, *n.routerError ? n.routerError : "Offline");
+              s.router || !*HUB_URL, *n.routerError ? n.routerError : "Offline", false, true);
   } else {
     char sub[40];  // with two Pi-holes and one silent, say so: the numbers are then only half
     snprintf(sub, sizeof sub, n.piUp < n.piN ? "%s / %d of %d answering" : "%s", n.blocking ? "Blocking on" : "Blocking paused",
              n.piUp, n.piN);
     statusBar(clock, s.wifi, "", 0, n.piN > 1 ? "Network / Pi-holes" : "Network / Pi-hole", n.piKnown ? sub : nullptr,
               n.piKnown ? (n.blocking && n.piUp == n.piN ? C_GREEN : C_AMBER) : 0, s.pihole || !*HUB_URL,
-              *n.piError ? n.piError : "Offline");
+              *n.piError ? n.piError : "Offline", false, true);
   }
   static const char* const tabs[] = {"Overview", "Devices", "Speed"};
   dock(tabs, 3, netTab, ACT_NETTAB);
@@ -2859,7 +2872,8 @@ static void drawRadarMap(const Status& s, const tm* clock) {
     background(C_GREEN);
     text(W / 2, RADAR_H / 2, s.wifi ? "Loading radar..." : "Waiting for Wi-Fi...", F_STAT, C_DIM, middle_center);
   }
-  statusBar(clock, s.wifi, ICON_RADAR, C_GREEN, "Radar", settings.radarPlace, 0, s.radar, "No radar from NOAA yet");
+  statusBar(clock, s.wifi, ICON_RADAR, C_GREEN, "Radar", settings.radarPlace, 0, s.radar, "No radar from NOAA yet",
+            false, true);
 
   // Top left: the place, which opens the location sheet.
   char place[48];
@@ -2879,20 +2893,20 @@ static void drawRadarMap(const Status& s, const tm* clock) {
   radarWeatherCard(cx, cy + ch + 12, clock);
   radarAlertBanner(cx + cw + 14, zx - N_RADAR_ZOOMS * zw - 6 - 14, cy, clock);
 
-  // The strip: the frame's time, latest or not, the loop's frames, the legend and credits.
+  // The strip (in the dock's place): Home, the frame's time, latest or not, the loop's frames, the legend and credits.
   spr.fillRect(0, RADAR_H, W, H - RADAR_H, C_BG);
   spr.drawFastHLine(0, RADAR_H, W, C_LINE);
-  const int sy = RADAR_H + (H - RADAR_H) / 2;
+  const int sy = RADAR_H + (H - RADAR_H) / 2, tx = homeButton() + 24;
   if (radarHave && radarT) {
     tm t = *localtime(&radarT);
     const char* ampm = fmtClock(buf, sizeof buf, &t);
-    text(20, sy + 10, buf, F_MONOM, C_TEXT, baseline_left);
-    if (ampm) label(24 + spr.textWidth(buf), sy + 4, ampm, C_MUTED);
+    text(tx, sy + 10, buf, F_MONOM, C_TEXT, baseline_left);
+    if (ampm) label(tx + 4 + spr.textWidth(buf), sy + 4, ampm, C_MUTED);
   }
   if (radarHave) {
     const bool latest = radarFrame == radarFrames - 1;
-    label(150, sy, !radarFrames ? "Loading" : latest ? "Latest" : "Past hour", latest ? C_TEXT : C_MUTED);
-    const int fx = 270, fw = W - 24 - 308 - fx, n = std::max(radarFrames, 1);
+    label(tx + 130, sy, !radarFrames ? "Loading" : latest ? "Latest" : "Past hour", latest ? C_TEXT : C_MUTED);
+    const int fx = tx + 250, fw = W - 24 - 308 - fx, n = std::max(radarFrames, 1);
     for (int i = 0; i < radarFrames; i++) {  // a segment per frame: shown ones lit, the current one orange
       const int x0 = fx + (fw + 4) * i / n, x1 = fx + (fw + 4) * (i + 1) / n - 4;
       spr.fillRect(x0, sy - 7, x1 - x0, 14, i == radarFrame ? C_CYAN : i < radarFrame ? C_TEXT : C_TRACK);
@@ -3105,7 +3119,7 @@ static void fmtMs(char* buf, size_t n, uint32_t ms) { snprintf(buf, n, "%u:%02u"
 static void spotifyChrome(const Status& s, const tm* clock, int tab) {
   background();
   const bool live = spSetUp() && sp.active && !*sp.error;
-  statusBar(clock, s.wifi, "", 0, "Spotify", live ? sp.device : nullptr, 0, true, nullptr);
+  statusBar(clock, s.wifi, "", 0, "Spotify", live ? sp.device : nullptr, 0, true, nullptr, false, true);
   static const char* const tabs[] = {"Now playing", "Library", "Devices"};
   dock(tabs, 3, tab, ACT_SPTAB);
 }

@@ -17,8 +17,8 @@
 #include "psram_json.h"
 
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
-static Jellyfin jf, jfShared;   // the task's copy, and loop()'s (under mux)
-static NetStats net, netShared;
+static Jellyfin &jf = psNew<Jellyfin>(), &jfShared = psNew<Jellyfin>();   // the task's copy, and loop()'s (under mux)
+static NetStats &net = psNew<NetStats>(), &netShared = psNew<NetStats>();  // PSRAM, like these
 static volatile bool wantJf = false, wantNet = false, wantDevs = false;
 static volatile int pauseReq = -1;
 
@@ -430,7 +430,8 @@ void servicesBegin() {
   if (!(*JELLYFIN_URL && *JELLYFIN_KEY) && !*HUB_URL) return;
   picLock = xSemaphoreCreateMutex();
   // ponytail: 16 KB as when the router's TLS ran here; poster decoding needs some of it. Measure the high-water mark to trim.
-  xTaskCreatePinnedToCore(task, "services", 16384, nullptr, tskIDLE_PRIORITY, nullptr, 0);
+  xTaskCreatePinnedToCore(task, "services", 10240,  // peak ~2.3 KB
+                           nullptr, tskIDLE_PRIORITY, nullptr, 0);
 }
 
 void servicesRead(Jellyfin& j, NetStats& n) {

@@ -486,7 +486,8 @@ static void task(void*) {
   closeAll();
   Cmd c;
   while (xQueueReceive(cmds, &c, 0) == pdTRUE) {}  // taps on a screen that's gone
-  logOut.printf("spotify: stopped (RAM free %u KB, lowest %u KB)\n", ESP.getFreeHeap() / 1024, ESP.getMinFreeHeap() / 1024);
+  logOut.printf("spotify: stopped (RAM free %u KB, lowest %u KB, stack free %u)\n", ESP.getFreeHeap() / 1024,
+                ESP.getMinFreeHeap() / 1024, unsigned(uxTaskGetStackHighWaterMark(nullptr)));
   active = false;
   running = false;
   vTaskDelete(nullptr);
@@ -505,7 +506,8 @@ void spotifyWant(bool on) {
   running = true;
   // Idle priority, like the radar task: HTTPClient busy-waits for slow data, and the 5 s task watchdog checks the
   // idle task. Deep stack: TLS handshakes.
-  xTaskCreatePinnedToCore(task, "spotify", 16384, nullptr, tskIDLE_PRIORITY, nullptr, 0);
+  xTaskCreatePinnedToCore(task, "spotify", 10240,  // peak ~2.9 KB (no album art decoded then)
+                           nullptr, tskIDLE_PRIORITY, nullptr, 0);
 }
 
 void spotifyStop() { wantMs = 0; }

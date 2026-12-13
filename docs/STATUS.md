@@ -11,7 +11,15 @@ Where things stand, to resume from. Update this file at the end of a session. De
 
 Panel C was faulty and returned. IPs and MACs: comments in `ota.ini` (git-ignored). Flash any panel by IP: `pio run -e p4-ota -t upload --upload-port <ip>`. Location (radar ZIP) and settings are per panel.
 
-## New: no TLS on the panels: the radar's and Spotify's HTTPS through the hub (2026-12-12; hub 0.6.0 written, not released)
+## New: firmware optimization pass (2026-12-13; on all three panels)
+- Internal RAM: graph points share the PSRAM pool with the peaks (`Hist::v` is a pointer); `Data` (shared and loop's copy) and services' Jellyfin/NetStats copies in PSRAM via `psNew<T>()` (psram_json.h). Static internal RAM 229 KB -> 83 KB; free internal RAM after boot ~170 KB -> ~300 KB, lowest ~200 KB with camera, radar and Spotify all used.
+- Task stacks cut to measured peaks (the "stacks free" log line every 10 min; Spotify logs its own when it stops): loop 24->18 KB (peak ~9.6), fetch 12->8 (2.6), printer-cam 16->8 (1.8), services 16->10 (2.5), spotify 16->10 (album art decodes fine), radar stays 16 (8.7).
+- Loop watchdog (`enableLoopWDT`, fed during OTA): B froze once mid-OTA on 2026-12-12 with nothing in its log; a hang now reboots with a core dump.
+- Every app has a settings gear that opens its own Settings page (`SEC_OF[app]`); the radar got a Home button in its strip.
+- SPOTIFY_* removed from the user's config.h (the hub holds the login).
+- Maybe later: drop the camera/radar/Spotify turn-taking in main.cpp now there's no TLS (kept for now, it costs nothing).
+
+## New: no TLS on the panels: the radar's and Spotify's HTTPS through the hub (2026-12-12; hub 0.6.0, released and on all panels)
 - The hub makes the radar app's HTTPS requests (`/api/v1/proxy?url=`, Esri/NOAA/weather.gov only) and Spotify's Web API calls (`/api/v1/spotify/<path>`, with the login in `[spotify]` in hub.toml and the token refreshed on the hub); the panels talk plain HTTP to it. The panels now open no TLS connection at all. `tools/spotify_auth.py` prints the hub.toml block instead of writing config.h. The camera/radar/Spotify turn-taking stays for now (check on B whether it's still needed).
 - Crash fix (in the same firmware): at 23:07 all three panels crashed when the hub restarted for 0.5.0. The fetch task's stack overflowed: `Data` (9.6 KB, 552 B more with the print log) lived on its 12 KB stack, and an HTTP error's log line needed more. Its copy is in PSRAM now; the "hub: stats -> HTTP" line logs the task's least free stack. A and D still run the old firmware and will crash again whenever the hub restarts.
 - Tested: local hub against the live services (tiles, radar, weather, Spotify player and devices; other hosts refused); self-test; firmware build (internal RAM 70.0%); preview.

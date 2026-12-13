@@ -170,6 +170,7 @@ void printerBegin() {
   logOut.printf("printer: panel %s%s\n", mac, lapse ? " records the timelapse" : "");
   // Idle priority, like the radar task: JPEG decoding is long CPU work, and this way the idle task (which the 5 s task
   // watchdog checks) always gets its turn, while the data and network tasks come first.
-  xTaskCreatePinnedToCore(camTask, "printer-cam", 16384, nullptr, tskIDLE_PRIORITY, nullptr, 0);
+  xTaskCreatePinnedToCore(camTask, "printer-cam", 8192,  // peak ~1.8 KB, decoding
+                           nullptr, tskIDLE_PRIORITY, nullptr, 0);
 }
 

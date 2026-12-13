@@ -515,7 +515,8 @@ void radarBegin() {
   // Idle priority: HTTPClient's reads (Stream::timedRead) busy-wait for slow data without yielding, and at priority 1
   // a server that stalls for 5 s starved the idle task and tripped the task watchdog. At 0 the idle task shares the
   // core, and every other task (data, printer, camera) comes first.
-  xTaskCreatePinnedToCore(task, "radar", 16384, nullptr, tskIDLE_PRIORITY, nullptr, 0);
+  xTaskCreatePinnedToCore(task, "radar", 16384,  // peak ~8.7 KB (PNG decoding)
+                           nullptr, tskIDLE_PRIORITY, nullptr, 0);
 }
 
 void radarWant(bool on, float lat, float lon, int z) {

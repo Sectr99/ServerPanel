@@ -10,3 +10,10 @@ struct PsramAllocator : ArduinoJson::Allocator {
   void* reallocate(void* p, size_t n) override { return heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM); }
 };
 inline PsramAllocator psram;
+
+// A big object in PSRAM for good: `static T& x = psNew<T>();` (the build can't place static variables there). Falls
+// back to internal RAM if PSRAM isn't up yet (a static initialised before it).
+template <class T> T& psNew() {
+  void* p = heap_caps_malloc(sizeof(T), MALLOC_CAP_SPIRAM);
+  return *new (p ? p : ::operator new(sizeof(T))) T();
+}
