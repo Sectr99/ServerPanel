@@ -9,6 +9,8 @@ port = 8787
 [router]
 host = "192.168.1.1"
 password = ""      # the admin password
+# cert = ""        # the router's certificate is pinned on first connect; if it really changes (a reset or firmware
+                   # update) the hub refuses to log in and logs the new SHA-256: put it here to accept it
 
 # Pi-hole 6: one [[pihole]] block per instance; their numbers are added together.
 [[pihole]]

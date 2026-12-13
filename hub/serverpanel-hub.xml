@@ -6,9 +6,11 @@
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
+  <!-- read-only except /config and a small /tmp, no Linux capabilities, no privilege escalation: the hub needs none -->
+  <ExtraParams>--read-only --tmpfs /tmp:size=16m --cap-drop=ALL --security-opt=no-new-privileges</ExtraParams>
   <Support>https://github.com/Sectr99/ServerPanel</Support>
   <Project>https://github.com/Sectr99/ServerPanel/blob/main/docs/HUB.md</Project>
-  <Overview>Polls the router and Pi-holes once for every ServerPanel display, keeps their history and serves it to the panels over HTTP with one token. On first start it writes hub.toml to the config folder: fill in the token and the credentials there, then restart the container.</Overview>
+  <Overview>Polls the router and Pi-holes once for every ServerPanel display, keeps their history and serves it to the panels over HTTP with one token. It runs as nobody:users (99:100): the config folder must belong to it (chown -R 99:100 /mnt/user/appdata/serverpanel-hub). On first start it writes hub.toml there: fill in the token and the credentials, then restart the container.</Overview>
   <Category>Tools: Network:Other</Category>
   <WebUI>http://[IP]:[PORT:8787]/api/v1/health</WebUI>
   <Config Name="Port" Target="8787" Default="8787" Mode="tcp" Description="The panels' HUB_URL port" Type="Port" Display="always" Required="true">8787</Config>

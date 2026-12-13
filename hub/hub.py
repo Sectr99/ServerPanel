@@ -4,12 +4,12 @@
 Standard library only. Design: docs/HUB.md. Run:  python hub.py --config /config/hub.toml
 Self-check:  python hub.py --selftest
 """
-import argparse, hmac, http.cookiejar, json, math, re, shutil, sqlite3, ssl, sys, threading, time, tomllib
+import argparse, hashlib, hmac, http.client, json, math, os, re, shutil, sqlite3, ssl, sys, threading, time, tomllib
 import urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 STARTED = time.time()
 STEP = 5          # s between router traffic readings (lined up with the clock)
 RATE_WINDOW = 15  # s: speeds are taken over at least this (the meter moves in whole MB above 10 GB)
@@ -53,6 +53,14 @@ class Store:
                             "down_max REAL, up_max REAL)")
             self.db.execute("CREATE TABLE IF NOT EXISTS pihole_10m (ts INTEGER, inst TEXT, total INTEGER, "
                             "blocked INTEGER, PRIMARY KEY (ts, inst))")
+            self.db.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
+
+    def get(self, k):
+        r = self.q("SELECT v FROM kv WHERE k = ?", (k,))
+        return r[0][0] if r else None
+
+    def put(self, k, v):
+        self.q("INSERT OR REPLACE INTO kv VALUES (?, ?)", (k, v))
 
     def q(self, sql, args=()):
         with self.lock, self.db:
@@ -120,13 +128,14 @@ def tag(x, name):
 class Router(Source):
     def __init__(self, cfg, store):
         super().__init__("router")
-        self.url = f"https://{cfg['host']}:443/soap/server_sa/"
-        self.password, self.store = cfg["password"], store
-        # ponytail: no certificate check; the router's is self-signed. Pin it if that matters.
-        ctx = ssl.create_default_context()
-        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
-        self.http = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),
-                                                urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self.host, self.password, self.store = cfg["host"], cfg["password"], store
+        self.pin = cfg.get("cert", "").lower().replace(":", "")  # set in hub.toml to accept a new certificate
+        # The router's certificate is self-signed, so it can't be verified the usual way: it is pinned instead. The
+        # first connection remembers its SHA-256 (trust on first use); after that a different certificate is refused
+        # before the password is sent, so a device on the LAN posing as the router doesn't get it.
+        self.ctx = ssl.create_default_context()
+        self.ctx.check_hostname, self.ctx.verify_mode = False, ssl.CERT_NONE
+        self.cookie = ""
         self.meter = RateMeter()
         self.today_down = self.today_up = math.nan
         self.cpu = self.mem = -1
@@ -140,10 +149,8 @@ class Router(Source):
                     '<SessionID>A7D88AE69687E58D9A00</SessionID></SOAP-ENV:Header><SOAP-ENV:Body>'
                     f'<M1:{method} xmlns:M1="urn:NETGEAR-ROUTER:service:{service}:1">{params}</M1:{method}>'
                     '</SOAP-ENV:Body></SOAP-ENV:Envelope>')
-            req = urllib.request.Request(self.url, body.encode(), {
-                "SOAPAction": f"urn:NETGEAR-ROUTER:service:{service}:1#{method}",
-                "Content-Type": "text/xml;charset=utf-8", "User-Agent": "SOAP Toolkit 3.0"})
-            reply = self.http.open(req, timeout=10).read().decode("utf-8", "replace")
+            reply = self.post(body, {"SOAPAction": f"urn:NETGEAR-ROUTER:service:{service}:1#{method}",
+                                     "Content-Type": "text/xml;charset=utf-8", "User-Agent": "SOAP Toolkit 3.0"})
             code = int(tag(reply, "ResponseCode") or -1)
             if code != 401 or method == "SOAPLogin" or attempt:
                 return code, reply
@@ -151,6 +158,32 @@ class Router(Source):
             login, _ = self.soap("DeviceConfig", "SOAPLogin", f"<Username>admin</Username><Password>{pw}</Password>")
             if login != 0:
                 raise RuntimeError(f"Router login refused ({login})")
+
+    def post(self, body, headers):
+        c = http.client.HTTPSConnection(self.host, 443, timeout=10, context=self.ctx)
+        try:
+            c.connect()
+            self.check(c.sock.getpeercert(binary_form=True))
+            if self.cookie:
+                headers["Cookie"] = self.cookie
+            c.request("POST", "/soap/server_sa/", body.encode(), headers)
+            r = c.getresponse()
+            if r.getheader("Set-Cookie"):
+                self.cookie = r.getheader("Set-Cookie").split(";")[0]
+            return r.read().decode("utf-8", "replace")
+        finally:
+            c.close()
+
+    def check(self, der):
+        fp = hashlib.sha256(der).hexdigest()
+        want = self.pin or self.store.get("router_cert")
+        if not want:
+            self.store.put("router_cert", fp)
+            log(f"router: certificate pinned, sha256 {fp}")
+        elif fp != want:
+            log(f"router: certificate changed to sha256 {fp}: refusing to log in. If the router really has a new one "
+                f"(a reset or firmware update), put  cert = \"{fp}\"  under [router] in hub.toml and restart.")
+            raise RuntimeError("Router certificate changed")
 
     def traffic(self, slot):
         code, r = self.soap("DeviceConfig", "GetTrafficMeterStatistics")
@@ -189,7 +222,7 @@ class Router(Source):
                 if slot % 60 == 0 or not self.devices:
                     self.attached()
                 self.good()
-            except (OSError, urllib.error.URLError) as e:
+            except OSError as e:
                 self.bad("No answer from the router")
                 log(f"router: {e}")
             except Exception as e:
@@ -200,8 +233,8 @@ class Router(Source):
 
 # ---------- Pi-hole 6: plain HTTP, app password -> session id ----------
 class PiHole(Source):
-    def __init__(self, cfg, store):
-        super().__init__(f"pihole {cfg['url']}")
+    def __init__(self, cfg, store, n):
+        super().__init__(f"pihole {n}")  # not the address: the health page needs no token
         self.url, self.password, self.store = cfg["url"].rstrip("/"), cfg.get("password", ""), store
         self.sid, self.lock = "", threading.Lock()
         self.queries = self.blocked = self.clients = 0
@@ -282,7 +315,9 @@ class Hub:
     def __init__(self, cfg, store):
         self.store = store
         self.router = Router(cfg["router"], store) if cfg.get("router", {}).get("host") else None
-        self.pis = [PiHole(p, store) for p in cfg.get("pihole", []) if p.get("url")]
+        self.pis = [PiHole(p, store, i + 1) for i, p in enumerate(p for p in cfg.get("pihole", []) if p.get("url"))]
+        for p in self.pis:
+            log(f"{p.name}: {p.url}")
 
     def start(self):
         for s in [self.router, *self.pis]:
@@ -357,6 +392,7 @@ class Hub:
 def handler(hub, token):
     class H(BaseHTTPRequestHandler):
         server_version = f"serverpanel-hub/{VERSION}"
+        timeout = 10  # drop a connection that stalls, so idle ones can't pile up threads
 
         def reply(self, code, obj):
             b = json.dumps(obj, separators=(",", ":")).encode()
@@ -397,7 +433,7 @@ def handler(hub, token):
             if self.path != "/api/v1/network/pihole/blocking":
                 return self.reply(404, {"error": "not found"})
             try:
-                n = int(self.headers.get("Content-Length") or 0)
+                n = max(0, int(self.headers.get("Content-Length") or 0))
                 s = json.loads(self.rfile.read(min(n, 1024)) or b"{}").get("seconds")
                 if not isinstance(s, int) or not 0 <= s <= 86400:
                     raise ValueError
@@ -431,6 +467,16 @@ def selftest():
     assert w["down"][-1] == 500 and w["down"][-6] == 500 and w["down"][-7] == -1, w["down"][-9:]
     w = s.speed_window("7d", 3600)
     assert w["down"][-1] == 500, w["down"][-3:]  # the minutes 960..1260 roll up into the hour before 3600
+    r = Router({"host": "router", "password": ""}, s)
+    r.check(b"cert A")                                  # first sight: pinned
+    r.check(b"cert A")
+    try:
+        r.check(b"cert B")                              # a different certificate is refused
+        assert False, "a changed certificate was accepted"
+    except RuntimeError:
+        pass
+    r.pin = hashlib.sha256(b"cert B").hexdigest()       # cert = "..." in hub.toml accepts the new one
+    r.check(b"cert B")
     print("selftest ok")
 
 
@@ -442,10 +488,17 @@ def main():
     if a.selftest:
         return selftest()
     cfg_path = Path(a.config)
+    if os.name == "posix" and cfg_path.parent.exists() and not (os.access(cfg_path.parent, os.W_OK) and
+                                                               (not cfg_path.exists() or os.access(cfg_path, os.R_OK))):
+        sys.exit(f"Can't use {cfg_path.parent} as user {os.getuid()}:{os.getgid()} (the hub doesn't run as root). On the "
+                 "host: chown -R 99:100 /mnt/user/appdata/serverpanel-hub")
     if not cfg_path.exists():
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(Path(__file__).with_name("hub.example.toml"), cfg_path)
+        cfg_path.chmod(0o600)  # it will hold the credentials: owner only
         sys.exit(f"Wrote {cfg_path}: fill in panel_token and the sources, then start the hub again.")
+    if os.name == "posix" and cfg_path.stat().st_mode & 0o077:
+        log(f"warning: {cfg_path} can be read by other users of the host; it holds credentials: chmod 600 it")
     cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
     token = cfg.get("panel_token", "")
     if len(token) < 16:

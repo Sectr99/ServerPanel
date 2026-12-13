@@ -166,11 +166,38 @@ container from a browser.
 
 ## Security
 
-- The token goes over plain HTTP on the LAN, like the Jellyfin and Pi-hole keys do today. It grants reading the
-  dashboard data and the panel's own controls (Pi-hole pause), not the router or Pi-hole credentials.
-- `hub.toml` holds the secrets; it lives in appdata, outside the repo and the image. The repo has only
-  `hub.example.toml` with blank values.
-- The hub listens on the LAN only (Unraid bridge network, one port mapped).
+Reviewed 2026-12-12 (hub 0.1.2).
+
+- **The token** goes over plain HTTP on the LAN, like the Jellyfin key does. It grants reading the dashboard data and
+  the panels' own control (Pi-hole pause), never the router or Pi-hole credentials. Compared in constant time; every
+  endpoint but `/api/v1/health` needs it. Browsers can't use it from another site: the `Authorization` header needs a
+  CORS preflight the hub never allows.
+- **Credentials:** `hub.toml` in appdata, outside the repo and the image (`.dockerignore` lets only `hub.py` and the
+  example in). Created owner-only (600); the hub warns at start if others can read it. Never logged or served.
+- **The router's certificate is pinned.** It is self-signed, so the hub remembers its SHA-256 on the first connection
+  (in `hub.db`) and refuses to log in if it changes, before sending the admin password: a device on the LAN posing as
+  the router doesn't get it. After a genuine change (a reset or firmware update) the log gives the new fingerprint to
+  put in `hub.toml` as `cert = "..."` under `[router]`.
+- **The health page** (no token) names sources `router`, `pihole 1`, `pihole 2`: no addresses.
+- **Requests:** a connection that stalls is dropped after 10 s; POST bodies are capped at 1 KB and validated; SQL is
+  parameterised.
+- **The container** runs as `nobody:users` (99:100), not root, so `/config` on the host must belong to it. The Unraid
+  template adds `--read-only --tmpfs /tmp:size=16m --cap-drop=ALL --security-opt=no-new-privileges`: a read-only
+  filesystem except `/config`, no Linux capabilities, no privilege escalation. Not privileged, no Docker socket, bridge
+  network with one port.
+- **The image** has no pip packages. The workflow runs only GitHub's own checkout action, pinned to a commit, and the
+  docker CLI; it rebuilds the newest release monthly on a freshly pulled base image for Debian's security fixes (once
+  the workflow is on the default branch).
+- **Accepted:** plain HTTP between the panels and the hub (TLS would bring back the panels' internal RAM limits), and
+  the hub's Pi-hole logins over plain HTTP, as the panels' were. Pi-hole can serve HTTPS if that changes.
+
+### Upgrading an install from before 0.1.2
+
+1. Stop the container. In the Unraid terminal: `chown -R 99:100 /mnt/user/appdata/serverpanel-hub` and
+   `chmod 600 /mnt/user/appdata/serverpanel-hub/hub.toml`.
+2. Edit the container (Advanced View), and set **Extra Parameters** to
+   `--read-only --tmpfs /tmp:size=16m --cap-drop=ALL --security-opt=no-new-privileges`.
+3. Apply: Unraid pulls the new image and starts it. The log shows `router: certificate pinned` once.
 
 ## Plan
 
