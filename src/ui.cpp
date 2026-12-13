@@ -2149,6 +2149,9 @@ static void drawSettings(const Data& d, const Status& st, const tm* clock, const
         snprintf(buf, sizeof buf, "%s, %d dBm", q, sys.rssi);
         info("Wi-Fi", buf, sys.rssi > -80 ? C_TEXT : C_AMBER);
         info("IP address", sys.ip, C_TEXT);
+        snprintf(buf, sizeof buf, "%s.local", sys.host);
+        info("Network name", *sys.host ? buf : "starting...", C_TEXT);
+        info("Wi-Fi MAC", sys.mac, C_TEXT);
       } else {
         info("Wi-Fi", "connecting...", C_AMBER);
       }

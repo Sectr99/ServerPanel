@@ -151,7 +151,10 @@ enum Function : uint8_t { FN_STATS, FN_JELLYFIN, FN_LAUNCHER, FN_NETWORK, FN_RAD
 extern Settings settings;
 
 // Shown on the settings page. Ages in seconds since a source last answered; UINT32_MAX = never.
-struct SysInfo { int rssi; char ip[16]; uint32_t uptimeS, heapKB, psramKB; uint32_t ageS[5]; };  // pc, nas, unraid, docker, printer
+struct SysInfo {
+  int rssi; char ip[16]; uint32_t uptimeS, heapKB, psramKB; uint32_t ageS[5];  // ageS: pc, nas, unraid, docker, printer
+  char host[24], mac[18];  // its mDNS name (serverpanel-xxxx) and Wi-Fi MAC: About, to tell the panels apart
+};
 
 // Fonts for what Inter lacks (Japanese, accented Latin) from dir: <role>.vlw files from tools/mkfonts.py sd, e.g. on
 // the microSD card. Returns how many roles got one; text falls back to them from then on.

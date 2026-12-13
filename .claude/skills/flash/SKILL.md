@@ -5,15 +5,22 @@ description: Build and flash the ServerPanel firmware to the Waveshare ESP32-P4 
 
 # Flash the P4 panel
 
-## 0. Default: over Wi-Fi (OTA)
-The firmware accepts OTA updates (`platformio.ini` `[ota]`: IP and password; `env:p4-ota`). No cable needed:
+## 0. Default: over Wi-Fi (OTA), by name
+The panels advertise themselves over mDNS as `serverpanel-<last 4 hex of the Wi-Fi MAC>`, and `ota.ini [panels]` maps those to letters (A, B, D). IPs move with DHCP, so find them instead of assuming:
+
+```bash
+cd /d/Dev/ServerPanel && python tools/panels.py              # letter, name, IP, build of each panel that answers
+cd /d/Dev/ServerPanel && python tools/panels.py flash A D     # or: flash all  (builds once, filters the password out)
+```
+
+Run `flash all` in the background (about 45 s a panel). To flash one IP directly, the old way (`platformio.ini` `[ota]`: IP and password; `env:p4-ota`):
 
 ```bash
 cd /d/Dev/ServerPanel && PYTHONIOENCODING=utf-8 PYTHONUTF8=1 timeout 300   "$USERPROFILE/.platformio/penv/Scripts/pio.exe" run -e p4-ota -t upload 2>&1   | grep -E "Result|Success|rror|SUCCESS|FAILED" | tail -6
 ```
 
 - **Success looks like** `Result attempt 1: 'OK'` and `[SUCCESS]`. The board reboots into the new firmware, which the OTA slot scheme keeps safe: a failed transfer leaves the old firmware running.
-- **Use the IP, not `serverpanel.local`.** `.local` names don't resolve on this network. If the panel's IP changed (no router reservation), read it from the settings page or the boot log ("Wi-Fi up, IP ...") and pass `--upload-port <ip>`.
+- **Use an IP, not a `.local` name**: Windows doesn't resolve them here. `tools/panels.py` gives the current IPs; Settings > About on each panel shows its IP, mDNS name and Wi-Fi MAC.
 - **Fall back to USB (steps 1-2)** when the panel is offline, an OTA upload fails, the firmware being flashed might not boot (it then can't take another OTA), or `partitions.csv` changed (the partition table only gets written over USB).
 - `p4-ota` has its own build directory, so after editing code both envs rebuild separately; that's expected.
 

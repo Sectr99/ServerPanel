@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <ArduinoOTA.h>
+#include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include "psram_json.h"
@@ -643,9 +644,9 @@ void setup() {
   WiFi.setSleep(false);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   sdProbe();
-  // OTA updates (platformio.ini [ota]): flash over Wi-Fi to OTA_HOST.local. The transfer runs inside loop(), so the
-  // screen stays dark (backlight off, see onStart) until the board reboots into the new firmware.
-  ArduinoOTA.setHostname(OTA_HOST);
+  // OTA updates over Wi-Fi (platformio.ini [ota]); loop() starts them on the first connection, advertised over mDNS as
+  // serverpanel-<last 4 hex of the Wi-Fi MAC> (tools/panels.py finds and flashes panels by it). The transfer runs inside
+  // loop(), so the screen stays dark (backlight off, see onStart) until the board reboots into the new firmware.
   ArduinoOTA.setPassword(OTA_PASSWORD);
   // Flash writes stall the PSRAM the panel scans out of, so the screen flickers (teal) during an update: go dark
   // instead. loop() sets the backlight again on its next frame if the update fails; on success the board reboots.
@@ -660,6 +661,8 @@ void setup() {
   xTaskCreatePinnedToCore(fetchTask, "fetch", 12288, nullptr, 1, nullptr, 0);
 }
 
+static char otaHost[24] = "";  // serverpanel-xxxx: set when OTA starts (mDNS), shown on About
+
 void loop() {
   static uint32_t lastSample = 0, lastTick = 0, lastFlip = 0, lastTouch = 0, saveAt = 0;
   static bool asleep = false;
@@ -667,7 +670,18 @@ void loop() {
 
   static bool otaUp = false;
   if (WiFi.status() == WL_CONNECTED) {  // OTA needs the network: start it on the first connection
-    if (!otaUp) { ArduinoOTA.begin(); sdWebBegin(); otaUp = true; logOut.println("OTA: ready at " OTA_HOST ".local"); }
+    if (!otaUp) {
+      // a name of its own: with one shared name the panels' mDNS answers collided
+      uint8_t mac[6];
+      WiFi.macAddress(mac);
+      snprintf(otaHost, sizeof otaHost, "%s-%02x%02x", OTA_HOST, mac[4], mac[5]);
+      ArduinoOTA.setHostname(otaHost);
+      ArduinoOTA.begin();
+      MDNS.addServiceTxt("arduino", "tcp", "build", __DATE__ " " __TIME__);  // which firmware it runs, for tools/panels.py
+      sdWebBegin();
+      otaUp = true;
+      logOut.printf("OTA: ready at %s.local (%s)\n", otaHost, WiFi.localIP().toString().c_str());
+    }
     ArduinoOTA.handle();
     sdWeb.handleClient();
   }
@@ -815,6 +829,8 @@ void loop() {
   SysInfo sys{};
   sys.rssi = s.wifi ? WiFi.RSSI() : 0;
   snprintf(sys.ip, sizeof sys.ip, "%s", WiFi.localIP().toString().c_str());
+  snprintf(sys.host, sizeof sys.host, "%s", otaHost);
+  snprintf(sys.mac, sizeof sys.mac, "%s", WiFi.macAddress().c_str());
   sys.uptimeS = now / 1000;
   sys.heapKB = ESP.getFreeHeap() / 1024;
   sys.psramKB = ESP.getFreePsram() / 1024;

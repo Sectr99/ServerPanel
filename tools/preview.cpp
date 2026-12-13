@@ -367,7 +367,7 @@ int main(int argc, char** argv) {
   for (auto& shot : shots) {
     settings.graphMin = shot.graph ? shot.graph : graphDefault;
     uiShowPage(shot.page);
-    SysInfo sys = {-58, "192.168.1.50", 3 * 86400 + 4 * 3600, 402, 31200, {2, 1, 14, 6, 1}};
+    SysInfo sys = {-58, "192.168.1.50", 3 * 86400 + 4 * 3600, 402, 31200, {2, 1, 14, 6, 1}, "serverpanel-a1b2", "10:BD:A3:00:A1:B2"};
     if (sc == OFFLINE) sys.ageS[0] = sys.ageS[3] = sys.ageS[4] = 372;
     if (sc == IDLE) { clock.tm_hour = 3; clock.tm_min = 12; }
     const tm* clk = sc == OFFLINE ? nullptr : &clock;
