@@ -1,6 +1,6 @@
 # ServerPanel
 
-A 7" touchscreen for my desk that shows what my homelab is doing: my PC, my Unraid NAS, its Docker containers, and my Bambu 3D printer with its live camera. It also works as a weather radar, a Spotify remote, a Jellyfin now-playing screen and a network monitor for Pi-hole and the router. The firmware is C++ and runs on a Waveshare ESP32-P4 board. The case is designed in Fusion and 3D printed.
+A 7" touchscreen for my desk that shows what my homelab is doing: my PC, my Unraid NAS, its Docker containers, and my Bambu 3D printer with its live camera. It also works as a weather radar, a Spotify remote, a Jellyfin now-playing screen and a network monitor for Pi-hole and the router, fed by a small companion server (the hub) that runs in Docker. The firmware is C++ and runs on a Waveshare ESP32-P4 board. The case is designed in Fusion and 3D printed.
 
 ![The panel on its stand](docs/images/hero.jpg)
 
@@ -8,16 +8,18 @@ A 7" touchscreen for my desk that shows what my homelab is doing: my PC, my Unra
 
 ![Every screen](docs/images/screens.jpg)
 
-*Every screen, rendered on a PC from the same UI code the panel runs (sample data).*
+*Some of the screens, rendered on a PC from the same UI code the panel runs (sample data).*
 
-- **Server stats:** CPU and GPU load and temperatures for the PC, plus the NAS's CPU, GPU, network, array, each disk (spun-down disks stay asleep) and every Docker container. The graphs cover the last 15, 30 or 60 minutes. Tap any gauge, disk or container for a full-screen graph.
-- **3D printer:** a Bambu P1S's progress, temperatures and fans over its local MQTT, with the chamber camera streaming at about 1 frame a second. It needs no cloud account.
+- **Server stats:** CPU and GPU load and temperatures for the PC, plus the NAS's CPU, GPU, network, array, each disk (spun-down disks stay asleep) and every Docker container. The graphs cover 15, 30 or 60 minutes, or 6 hours, 24 hours or 7 days (the long history is kept on the microSD card). Tap any gauge, disk or container for a full-screen graph.
+- **3D printer:** a Bambu P1S's progress, temperatures and fans over its local MQTT, with the chamber camera streaming at about 1 frame a second, temperature graphs, a print history and timelapses. It needs no cloud account, and can wake the panel when a print finishes.
 - **Weather radar:** the past hour of NOAA radar looped over a dark map, with current conditions, the forecast and NWS alerts. Pick the place by typing a US ZIP code on the panel.
 - **Spotify:** what's playing on any of your devices, with album art, playback controls, seeking, volume, your library, and switching between devices.
 - **Jellyfin:** who's watching what, on which device, direct play or transcoding, with progress; the newest additions as posters; the library's size.
-- **Network:** Pi-hole's queries, block rate, 24-hour graph, top blocked domains and clients, and a pause button; plus a Netgear router's connected devices, today's traffic and a live speed chart (5 minutes to 7 days). Both come through the hub, a small Docker container that polls them once for every panel and keeps the history.
-- **Launcher:** a clock plus a tile for each app. Swipe up from any screen to get back to it.
-- **Settings on the panel:** what it boots into, brightness, screen sleep, night mode on a schedule, 12/24 h clock, and the status of every data source. Updates install over Wi-Fi.
+- **Network:** Pi-hole's queries and block rate (one or more Pi-holes, summed), a queries graph over 1, 12 or 24 hours, top blocked domains and clients, and a pause button; plus a Netgear router's connected devices, today's traffic and a speed chart that slides along live (5 minutes, 1 hour, 24 hours or 7 days). All of it comes through the hub.
+- **Home:** a big clock, the weather, a list of systems and a live module for each app. Swipe up from any screen to get back to it.
+- **Photo frame:** while the screen sleeps it can show photos from the microSD card with the time.
+- **Settings on the panel:** a page for the display, night mode on a schedule and each app (what it opens on, the radar's speed and zoom, the Pi-hole pause length...), plus the status of every data source. About shows the panel's network name and Wi-Fi MAC, to tell several panels apart.
+- **Updates over Wi-Fi:** each panel advertises itself over mDNS, and `tools/panels.py` finds them all and flashes them by name.
 
 ![On the desk](docs/images/desk.jpg)
 
@@ -26,6 +28,10 @@ A 7" touchscreen for my desk that shows what my homelab is doing: my PC, my Unra
 - Waveshare ESP32-P4-WIFI6-Touch-LCD-7B: ESP32-P4 (dual-core RISC-V, 400 MHz), 32 MB PSRAM, 32 MB flash, 7" 1024x600 MIPI-DSI display, GT911 capacitive touch, and an ESP32-C6 for Wi-Fi 6.
 - A 3D printed case and stand (PLA), M3 heat-set inserts and screws.
 - A USB-C cable for power.
+
+## The hub
+
+The router and the Pi-holes are polled by the hub ([docs/HUB.md](docs/HUB.md)), a small Python server (standard library only) in a Docker container, here on the Unraid NAS. It asks each source once for every panel, keeps the speed and query history in SQLite, and serves the panels JSON with a single token, so the router and Pi-hole passwords live on the server instead of in each panel. It runs as an unprivileged user on a read-only filesystem, pins the router's certificate on first use, and is published to the GitHub Container Registry by a GitHub Actions workflow when a `hub-v*` tag is pushed. More sources (PC and NAS stats, radar, Spotify, Jellyfin, the printer) may move there later.
 
 ## The build
 
@@ -40,7 +46,7 @@ Each enclosure is made by a Fusion Python script that builds the model from cons
 
 ## The software
 
-C++ on the Arduino framework (on ESP-IDF), built with PlatformIO. Drawing uses [LovyanGFX](https://github.com/lovyan03/LovyanGFX), with the Inter font and Material Symbols icons turned into anti-aliased bitmap fonts by a Python script.
+C++ on the Arduino framework (on ESP-IDF), built with PlatformIO. Drawing uses [LovyanGFX](https://github.com/lovyan03/LovyanGFX), with JetBrains Mono, Inter and Barlow fonts and Material Symbols icons turned into anti-aliased bitmap fonts by a Python script.
 
 | File | Job |
 |---|---|
@@ -50,8 +56,10 @@ C++ on the Arduino framework (on ESP-IDF), built with PlatformIO. Drawing uses [
 | `src/radar.cpp` | Map tiles, radar frames and weather downloads |
 | `src/spotify.cpp` | The Spotify Web API client |
 | `src/services.cpp` | Jellyfin and hub clients for the Jellyfin and Network apps |
-| `hub/` | the hub: a Docker container (Python, standard library) for the router and Pi-holes; see `docs/HUB.md` |
+| `src/sdcard.cpp` | The microSD card: caches (map, album art, posters, graph history), the log and crash dumps |
+| `hub/` | The hub: a Docker container (Python, standard library) for the router and Pi-holes; see `docs/HUB.md` |
 | `tools/preview.cpp` | Renders every screen to PNG on a PC with SDL2, the quick way to check a UI change without flashing |
+| `tools/panels.py` | Finds the panels over mDNS and flashes them over Wi-Fi |
 
 Each network client runs in its own FreeRTOS task, and the display redraws once a second from a copy of the shared data. The screen is double-buffered, so frames swap without tearing.
 
@@ -61,7 +69,8 @@ Data sources:
 - Printer: Bambu's LAN MQTT (TLS) and camera stream
 - Weather: NOAA MRMS radar, api.weather.gov, Esri map tiles
 - Spotify Web API
-- Jellyfin's API, Pi-hole 6's API, and a Netgear router's SOAP interface
+- Jellyfin's API
+- Through the hub: Pi-hole 6's API and a Netgear router's SOAP interface (HTTPS)
 
 ## Problems solved along the way
 
@@ -71,9 +80,10 @@ Data sources:
 - **Touch.** The touch panel is mounted upside down relative to the display, and the touch chip drops out mid-press, so a gesture only ends after 80 ms without touch.
 - **The SD card shares a bus with Wi-Fi.** Writing to the card during big downloads locked up the Wi-Fi link, so uploads arrive in 1 MB pieces that get written between transfers.
 - **Spotify's 2026 API changes**: Liked Songs moved to new endpoints, and a developer app now needs Premium.
+- **Clocks that disagree.** The NAS's clock ran almost 5 minutes slow, which made the live speed chart jump and undercounted one Pi-hole's per-minute queries. The panels now time the chart by the hub's clock, and the hub reads each Pi-hole's clock from its HTTP `Date` header.
 
 ## Set it up yourself
 
-[docs/SETUP.md](docs/SETUP.md) covers the PC and NAS software, each optional app, and flashing. Copy `src/config.example.h` to `src/config.h` and `ota.example.ini` to `ota.ini` and fill them in. Both copies are git-ignored, so your passwords and keys stay out of the repository.
+[docs/SETUP.md](docs/SETUP.md) covers the PC and NAS software, each optional app, and flashing; [docs/HUB.md](docs/HUB.md) covers the hub. Copy `src/config.example.h` to `src/config.h` and `ota.example.ini` to `ota.ini` and fill them in. Both copies are git-ignored, so your passwords and keys stay out of the repository.
 
 More detail: [docs/DESIGN.md](docs/DESIGN.md) (screens, look, data sources, architecture) and [docs/STATUS.md](docs/STATUS.md) (current state).

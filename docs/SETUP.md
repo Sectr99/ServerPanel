@@ -68,10 +68,10 @@ The Network app (Pi-hole on **Overview**, the router on **Devices** and **Speed*
    pio device monitor -p COMx
    ```
    The first build takes a few minutes; later ones about a minute. Keep the project in a path without spaces.
-3. After that, flash over Wi-Fi: reserve an IP for the panel in the router, set it and the OTA password in `platformio.ini` under `[ota]`, then run `pio run -e p4-ota -t upload`. Changes to `partitions.csv` still need USB.
+3. After that, flash over Wi-Fi. Each panel advertises itself over mDNS as `serverpanel-<last 4 hex digits of its Wi-Fi MAC>` (shown on Settings > About, with the MAC). `python tools/panels.py` lists the panels it finds, with their IPs and builds; `python tools/panels.py flash all` (or `flash A B`, with letters from `[panels]` in `ota.ini`) builds once and flashes each one. To flash one IP directly: `pio run -e p4-ota -t upload --upload-port <ip>` (the OTA password is in `ota.ini`). Changes to `partitions.csv` still need USB.
 
 ## Settings
-Tap the gear in the header. The menu on the left has **Display** (what the panel opens to, brightness, screen sleep, photos while asleep, 12/24 h clock), **Night** (hours and brightness), a page for each app (the tab it opens on, plus the Server Stats graph window and tab rotation, waking when a print ends, the radar's location, zoom and loop speed, the Pi-hole pause length) and **About** (Wi-Fi, IP, uptime, memory, firmware build, restart). Changes are saved on the board. The matching values in `src/config.h` are only first-boot defaults.
+Tap the gear in the header. The menu on the left has **Display** (what the panel opens to, brightness, screen sleep, photos while asleep, 12/24 h clock), **Night** (hours and brightness), a page for each app (the tab it opens on, plus the Server Stats graph window and tab rotation, waking when a print ends, the radar's location, zoom and loop speed, the Pi-hole pause length) and **About** (Wi-Fi, IP, network name, Wi-Fi MAC, uptime, memory, firmware build, restart). Changes are saved on the board. The matching values in `src/config.h` are only first-boot defaults.
 
 Only in `src/config.h`:
 - `TOUCH_FLIP_X` / `TOUCH_FLIP_Y`: this board's touch panel is mounted 180° from the display, so both are `1`.
