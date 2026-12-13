@@ -274,13 +274,13 @@ int main(int argc, char** argv) {
     s.volume = 64;
     s.canVolume = sc != IDLE;
     s.progressMs = 83000;
-    s.durationMs = 247000;
+    s.durationMs = 355000;
     strcpy(s.id, "4uLU6hMCjMI75M1A2tKUQC");
     // idle: Japanese, from the microSD card's fonts (and a title long enough to wrap between characters)
     strcpy(s.title, sc == HOT ? "A Rather Long Song Title That Needs Two Lines To Fit" : sc == IDLE ? "夜に駆ける、あの日の約束を忘れないように"
-                                                                                        : "Midnight City");
-    strcpy(s.artist, sc == IDLE ? "YOASOBI" : "M83");
-    strcpy(s.album, sc == IDLE ? "THE BOOK  /  Café Sessions" : "Hurry Up, We're Dreaming");
+                                                                                        : "Bohemian Rhapsody");
+    strcpy(s.artist, sc == IDLE ? "YOASOBI" : "Queen");
+    strcpy(s.album, sc == IDLE ? "THE BOOK  /  Café Sessions" : "Bohemian Rhapsody (The Original Soundtrack)");
     strcpy(s.device, "WINTERMUTE");
     uiSpotify(s);
     if (FILE* f = fopen(".pio/preview/spotify.jpg", "rb")) {
@@ -295,8 +295,8 @@ int main(int argc, char** argv) {
         for (int i = 0; i < SPOTIFY_ITEMS; i++) if (i != 1) uiSpotifyCover(i, cover);
     }
     SpotifyLibrary lib;
-    const char* const items[][2] = {{"Hurry Up, We're Dreaming", "M83"}, {"Liked Songs", "Playlist"},
-        {"Late Night Coding", "You"}, {"M83", "Artist"}, {"Random Access Memories", "Daft Punk"}, {"Synthwave Drive", "You"},
+    const char* const items[][2] = {{"Bohemian Rhapsody (The Original Soundtrack)", "Queen"}, {"Liked Songs", "Playlist"},
+        {"Late Night Coding", "You"}, {"Queen", "Artist"}, {"Random Access Memories", "Daft Punk"}, {"Synthwave Drive", "You"},
         {"Late Night Coding", "You"}, {"Synthwave Drive", "You"}, {"Workout", "You"}, {"Chill Sunday", "You"},
         {"Road Trip 2026", "You"}, {"Focus", "You"}};
     for (int i = 0; i < SPOTIFY_ITEMS; i++) { strcpy(lib.item[i].name, items[i][0]); strcpy(lib.item[i].sub, items[i][1]); }
