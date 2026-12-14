@@ -11,7 +11,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 STARTED = time.time()
 STEP = 5          # s between router traffic readings (lined up with the clock)
 RATE_WINDOW = 15  # s: speeds are taken over at least this (the meter moves in whole MB above 10 GB)
@@ -517,7 +517,11 @@ class Claude(Poller):
         # a window that reset since the last post is empty again
         pct = {k: None if k not in self.usage else 0.0 if 0 < self.usage[k][1] <= now else round(self.usage[k][0], 1)
                for k in ("five_hour", "seven_day")}
-        return {"level": self.level, "desc": self.desc, **pct, "age_s": int(now - self.usage_at) if self.usage_at else None}
+        # seconds until each window resets (None: unknown, or already past)
+        left = {k + "_reset_s": int(self.usage[k][1] - now) if k in self.usage and self.usage[k][1] > now else None
+                for k in ("five_hour", "seven_day")}
+        return {"level": self.level, "desc": self.desc, **pct, **left,
+                "age_s": int(now - self.usage_at) if self.usage_at else None}
 
 
 class Printer(Source):
@@ -748,6 +752,7 @@ class StatsHistory:
                 out += [("disks", d["name"] + "/temp", d["temp"]), ("disks", d["name"] + "/pct", d["pct"])]
         if h.printer and h.printer.up(90):
             out += [("printer", "noz", num(h.printer.v.get("noz"))), ("printer", "bed", num(h.printer.v.get("bed")))]
+        out += [("claude", k, v) for k, v in h.claude.json(time.time()).items() if k in ("five_hour", "seven_day")]
         if h.docker and h.docker.up(30):
             for c in h.docker.list:
                 if c["status"] not in ("exited", "created"):
@@ -1072,11 +1077,11 @@ def handler(hub, token):
                 out = hub.stats()
                 if a.get("hist"):
                     try:
-                        if a["hist"] not in ("pc", "nas", "disks", "docker", "printer") or a.get("window", "15m") not in WINDOWS:
+                        if a["hist"] not in ("pc", "nas", "disks", "docker", "printer", "claude") or a.get("window", "15m") not in WINDOWS:
                             raise ValueError
                         since = float(a.get("since") or 0)
                     except ValueError:
-                        return self.reply(400, {"error": "hist: pc, nas, disks, docker or printer; window: " + ", ".join(WINDOWS)})
+                        return self.reply(400, {"error": "hist: pc, nas, disks, docker, printer or claude; window: " + ", ".join(WINDOWS)})
                     out["hist"] = hub.history.window(a["hist"], a.get("window", "15m"), since, time.time()) | {"group": a["hist"]}
                 if a.get("prints") and hub.printer:  # ?prints=1: the print log, for the printer's History tab
                     out["prints"] = hub.printer.log(time.time())
@@ -1230,6 +1235,7 @@ def selftest():
     assert j["five_hour"] == 42.2 and j["seven_day"] == 18 and c.json(1000)["five_hour"] == 0.0
     c.post({"five_hour": {"used_percentage": 5, "resets_at": 9000}})   # a post with one window keeps the other
     assert c.json(2000)["seven_day"] == 18 and c.json(2000)["five_hour"] == 5
+    assert c.json(2000)["five_hour_reset_s"] == 7000 and c.json(2000)["seven_day_reset_s"] is None
     try:
         c.post({"cost": 1})
         assert False

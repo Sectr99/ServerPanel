@@ -93,7 +93,8 @@ int uiTakeNetPause();          // once after the pause button: seconds to pause 
 
 // The Claude row on Home, from the hub: status.claude.com's indicator and the plan's usage that Claude Code's status line
 // posts (tools/claude_statusline.py). level: 0 operational, 1 minor/maintenance, 2 major, 3 critical, -1 unknown.
-struct ClaudeUse { int8_t level = -1; float h5 = NAN, wk = NAN; };
+// h5In/wkIn: seconds until that window resets; ageS: how old the usage is (-1 = unknown, for all three).
+struct ClaudeUse { int8_t level = -1; float h5 = NAN, wk = NAN; int32_t h5In = -1, wkIn = -1, ageS = -1; char desc[48] = ""; };
 
 struct Data {
   float pcCpu = NAN, pcCpuT = NAN, pcGpu = NAN, pcGpuT = NAN, pcRam = NAN;
@@ -110,8 +111,9 @@ struct Data {
 };
 
 // Saved in settings by number (startPage): only append.
-enum Page { PAGE_PC, PAGE_NAS, PAGE_STORAGE, PAGE_DOCKER, PAGE_PRINTER, PAGE_COUNT };
+enum Page { PAGE_PC, PAGE_NAS, PAGE_STORAGE, PAGE_DOCKER, PAGE_PRINTER, PAGE_CLAUDE, PAGE_COUNT };
 // Server Stats' tabs. PAGE_PRINTER stays only so saved numbers keep their meaning: the printer is its own app now.
+// STATS_PAGES: the tabs a panel can start on; the Claude tab comes after them (it isn't a start page).
 constexpr int STATS_PAGES = PAGE_PRINTER;
 
 // jellyfin, pihole, router: that source's last answer (services.cpp) was a good one.

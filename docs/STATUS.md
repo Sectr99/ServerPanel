@@ -11,7 +11,10 @@ Where things stand, to resume from. Update this file at the end of a session. De
 
 Panel C was faulty and returned. IPs and MACs: comments in `ota.ini` (git-ignored). Flash any panel by IP: `pio run -e p4-ota -t upload --upload-port <ip>`. Location (radar ZIP) and settings are per panel.
 
-## New: Claude row on Home (2026-12-14; hub 0.7.0 released; firmware not flashed yet: OTA and mDNS from the PC failed that morning)
+## New: Claude on Home and in Server Stats (2026-12-14; hub 0.8.0 released; firmware on B only)
+- Server Stats has a fifth tab, CLAUDE (`PAGE_CLAUDE`, after the old `PAGE_PRINTER` number; not a start page; `statsTab`/`tabPage` map dock index to page): 5-hour and weekly tiles with reset countdowns, the status, and a 24 h / 7 d graph from the hub's `claude` history group (its own window, `claudeWin`, not the global graph setting). Tapping Home's Claude row opens it. Needs hub 0.8.0: an older hub answers `?hist=claude` with 400, which fails the whole stats poll while the tab shows.
+- Wi-Fi recovery in loop(): after 30 s down, `WiFi.disconnect(); WiFi.begin()` every 30 s; after 10 min, reboot. On 2026-12-13 at 21:46 and 21:50 the Wi-Fi dropped twice and all three panels stayed offline until reset by hand.
+- The PC's firewall flipped the Ethernet adapter to Public at 02:06 on 2026-12-14 (Windows saw a second network identity on the cable: likely an IPv6 router advertisement from another device, maybe the AT&T gateway in front of the Netgear), which blocked LibreHardwareMonitor and OTA until the adapter was restarted. Suggested to the user: LocalSubnet-scoped allow rules on every profile.
 - Home's Systems list has a fourth row, CLAUDE: a light for status.claude.com's overall indicator (the hub polls it every minute) and the plan's 5-hour and weekly usage, amber from 75%, red from 90%.
 - Usage has no API: `tools/claude_statusline.py` is Claude Code's status line on the PC and posts its `rate_limits` to the hub's `POST /api/v1/claude`; it only moves while Claude Code runs. The `statusLine` entry is in the user's `~/.claude/settings.json` (SETUP.md).
 - Also 2026-12-13/14: the dead mbedTLS PSRAM allocator swap and the unused `PRINTER_SUB` define removed (on B only).

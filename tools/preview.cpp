@@ -92,6 +92,8 @@ int main(int argc, char** argv) {
     feed(0, "cpu", 12, 18, 55, 23);
     feed(1, "rx_bps", 30e6f, 60e6f, 600e6f, 31);
     feed(1, "tx_bps", 8e6f, 12e6f, 90e6f, 41);
+    feed(5, "five_hour", 10, 40, 20, 29);
+    feed(5, "seven_day", 12, 8, 2, 53);
   }
   d.pcCpu = 31; d.pcCpuT = 61; d.pcGpu = 94; d.pcGpuT = 68; d.pcRam = 47;
   d.nasCpu = 12; d.nasCpuT = 54; d.nasGpu = 38; d.nasGpuT = 51; d.nasRam = 15;
@@ -103,8 +105,8 @@ int main(int argc, char** argv) {
     d.nasCpu = 2; d.nasCpuT = 41; d.nasGpu = 0; d.nasGpuT = 34; d.nasRam = 14; d.nasRx = 0.2e6f; d.nasTx = 0.1e6f;
   }
   // Claude on Home: operational (hot: a major outage, the weekly limit nearly used; offline: no hub reading)
-  d.claude = {0, 42, 18};
-  if (sc == HOT) d.claude = {2, 64, 93};
+  d.claude = {0, 42, 18, 2 * 3600 + 14 * 60, 3 * 86400 + 4 * 3600, 180, "All Systems Operational"};
+  if (sc == HOT) d.claude = {2, 64, 93, 40 * 60, 9 * 3600, 30, "Partial System Outage"};
   else if (sc == OFFLINE) d.claude = {};
 
   // Printer: mid-print (hot: paused on a filament runout with an error and Ludicrous speed; idle: finished).
@@ -377,7 +379,7 @@ int main(int argc, char** argv) {
   const struct { Page page; int tapX, tapY; const char* file; int tap2X = -1, tap2Y = 0; uint8_t graph = 0; } shots[] = {
       {PAGE_PC, -1, 0, "preview.png"}, {PAGE_NAS, -1, 0, "preview-nas.png"},
       {PAGE_STORAGE, -1, 0, "preview-storage.png"}, {PAGE_DOCKER, -1, 0, "preview-docker.png"},
-      {PAGE_PRINTER, -1, 0, "preview-printer.png"},
+      {PAGE_PRINTER, -1, 0, "preview-printer.png"}, {PAGE_CLAUDE, -1, 0, "preview-claude.png"},
       {PAGE_PC, 200, 260, "preview-detail-gauge.png"},       // the CPU load lane
       {PAGE_PRINTER, 830, 210, "preview-detail-printer.png"},  // the nozzle card
       {PAGE_PRINTER, 220, 568, "preview-printer-temps.png"},   // the dock's Temps tab

@@ -70,7 +70,7 @@ static volatile bool feedReady = false;
 
 static void takeHistory(JsonObjectConst h, const char* win) {
   HistFeed& f = *histFeed;
-  f.group = h["group"] == "pc" ? 0 : h["group"] == "nas" ? 1 : h["group"] == "disks" ? 2 : h["group"] == "docker" ? 3 : 4;
+  f.group = h["group"] == "pc" ? 0 : h["group"] == "nas" ? 1 : h["group"] == "disks" ? 2 : h["group"] == "docker" ? 3 : h["group"] == "printer" ? 4 : 5;
   f.n = std::min<int>(h["n"] | 0, HIST_N);
   f.full = h["full"] | true;
   f.win = win;
@@ -100,7 +100,7 @@ static void fetchStats(Data& d) {
   lastGroup = group; lastWin = win;
   String url = String(HUB_URL) + "/api/v1/stats";
   const bool hist = group >= 0 && histFeed && !feedReady;
-  static const char* const GROUPS[] = {"pc", "nas", "disks", "docker", "printer"};
+  static const char* const GROUPS[] = {"pc", "nas", "disks", "docker", "printer", "claude"};
   if (hist) url += String("?hist=") + GROUPS[group] + "&window=" + win + "&since=" + String(since, 1);
   if (statsPrints) url += hist ? "&prints=1" : "?prints=1";
   int code = -1;
@@ -158,6 +158,8 @@ static void fetchStats(Data& d) {
   JsonObjectConst cl = doc["claude"];
   d.claude.level = cl["up"] ? (cl["level"] | -1) : -1;
   d.claude.h5 = num(cl["five_hour"]); d.claude.wk = num(cl["seven_day"]);
+  d.claude.h5In = cl["five_hour_reset_s"] | -1; d.claude.wkIn = cl["seven_day_reset_s"] | -1; d.claude.ageS = cl["age_s"] | -1;
+  strlcpy(d.claude.desc, cl["desc"] | "", sizeof d.claude.desc);
   if (pc["up"]) {
     d.pcCpu = num(pc["cpu"]); d.pcCpuT = num(pc["cpu_t"]); d.pcGpu = num(pc["gpu"]); d.pcGpuT = num(pc["gpu_t"]);
     d.pcRam = num(pc["ram"]);
@@ -313,7 +315,7 @@ static void loadSettings() {
   if (n >= 1 && n <= sizeof saved && prefs.getBytes("settings", &saved, n) == n && saved.version == settings.version)
     settings = saved;
   // Saved before Function existed: "Launcher" used to be a start page (PAGE_COUNT). It's a Function now.
-  if (n <= offsetof(Settings, function) && settings.startPage == PAGE_COUNT) settings.function = FN_LAUNCHER;
+  if (n <= offsetof(Settings, function) && settings.startPage == 5) settings.function = FN_LAUNCHER;  // PAGE_COUNT then
   // Saved before the printer became its own app: a printer start page opens that app instead.
   if (settings.startPage == PAGE_PRINTER) { settings.startPage = PAGE_PC; if (settings.function == FN_STATS) settings.function = FN_PRINTER; }
   settings.startPage %= STATS_PAGES;
@@ -652,6 +654,22 @@ void loop() {
     }
     ArduinoOTA.handle();
     sdWeb.handleClient();
+  }
+  // The library's own reconnect gave up when the Wi-Fi dropped twice in 4 minutes (2026-12-13, 21:46 and 21:50: all
+  // three panels stayed offline all night). After 30 s down, start over every 30 s; after 10 min, reboot, which also
+  // resets the link to the ESP32-C6.
+  static uint32_t downSince = 0, retryAt = 0;
+  if (WiFi.status() == WL_CONNECTED) downSince = 0;
+  else {
+    const uint32_t t = millis();
+    if (!downSince) downSince = retryAt = t;
+    if (t - downSince > 600000) { logOut.println("Wi-Fi: down 10 min, rebooting"); sdLogFlush(); ESP.restart(); }
+    if (t - retryAt > 30000) {
+      retryAt = t;
+      logOut.println("Wi-Fi: reconnecting");
+      WiFi.disconnect();
+      WiFi.begin(WIFI_SSID, WIFI_PASS);
+    }
   }
 
   int tx, ty, ex;

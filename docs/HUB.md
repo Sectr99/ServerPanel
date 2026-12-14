@@ -185,7 +185,7 @@ connection checked (`up` false after 90 s of silence). Fans in 10% steps as Bamb
 `"prints"`, the print log for the History tab: `{"total", "failed", "secs", "day_h": [14 values, hours printed per
 day, the last the latest 24 h], "rows": [{"end", "secs", "ok", "name"}, 8, newest first]}`.
 
-**Graph history** (hub 0.3.0): `?hist=pc|nas|disks|docker|printer&window=15m|30m|1h|6h|24h|7d&since=<end>` adds that group's
+**Graph history** (hub 0.3.0): `?hist=pc|nas|disks|docker|printer|claude&window=15m|30m|1h|6h|24h|7d&since=<end>` adds that group's
 series to the reply as `"hist"`: `{"group", "end", "slot_s", "n", "full", "series": {"cpu": {"avg": [...], "max":
 [...]}}}`, 360 slots lined up with the clock (2.5 s, 5 s, 10 s, 1 min, 4 min, 28 min), oldest first, a slot covering
 `[t, t + slot)`, `null` = no reading. `max` is the slot's highest reading: the long windows draw it as a band over the
@@ -210,6 +210,9 @@ over 5 s old aren't served). About 1 frame a second.
 the Claude row on Home. `level` is status.claude.com's overall indicator, polled every minute (0 operational, 1 minor
 or maintenance, 2 major, 3 critical); `desc` its text. `five_hour` and `seven_day` are the Claude plan's usage in
 percent, `null` until Claude Code has posted one, 0 once a window's reset time passes; `age_s` is how old that post is.
+Hub 0.8.0 adds `five_hour_reset_s` and `seven_day_reset_s` (seconds until that window resets, `null` if unknown) and
+records both percentages as the `claude` history group (`?hist=claude`, keys `five_hour`, `seven_day`) for Server
+Stats' Claude tab.
 
 ### `POST /api/v1/claude`
 

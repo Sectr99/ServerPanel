@@ -181,10 +181,11 @@ struct Hist {
   }
   void clear() { head = count = 0; }
 };
-bool Hist::peaks() const { return peak && settings.graphMin > 60; }
-static Hist hPcCpu, hPcGpu, hPcCpuT, hPcGpuT, hPcRam, hNasCpu, hNasCpuT, hNasGpu, hNasGpuT, hNasRam, hRx, hTx, hPrNoz, hPrBed;
+bool Hist::peaks() const { return peak && (settings.graphMin > 60 || uiStatsGroup() == 5); }  // Claude's: 24 h or 7 d
+static Hist hPcCpu, hPcGpu, hPcCpuT, hPcGpuT, hPcRam, hNasCpu, hNasCpuT, hNasGpu, hNasGpuT, hNasRam, hRx, hTx, hPrNoz, hPrBed,
+    hClaude5, hClaudeWk;
 #define ALL_HIST &hPcCpu, &hPcGpu, &hPcCpuT, &hPcGpuT, &hPcRam, &hNasCpu, &hNasCpuT, &hNasGpu, &hNasGpuT, &hNasRam, &hRx, &hTx, \
-                 &hPrNoz, &hPrBed
+                 &hPrNoz, &hPrBed, &hClaude5, &hClaudeWk
 
 // Per-disk (a = temp, b = used %) and per-container (a = CPU %, b = memory MB) history, keyed by name
 // because those lists can reorder or change between polls.
@@ -243,7 +244,8 @@ enum Act : uint8_t { ACT_PAGE, ACT_GAUGE, ACT_DISK, ACT_CTR, ACT_SETTINGS, ACT_S
                     ACT_HOME,     // the dock's Home button
                     ACT_PRTAB,    // a printer tab (PrTab)
                     ACT_SPTAB,    // a Spotify tab: 0 the player, 1 the library, 2 the devices
-                    ACT_NET };    // the Network app: pause or resume blocking, the next page of devices
+                    ACT_NET,      // the Network app: pause or resume blocking, the next page of devices
+                    ACT_CLAUDE }; // the Claude tab's graph window: 0 24 h, 1 7 d
 enum GaugeId : uint8_t { G_PC_CPU, G_PC_CPUT, G_PC_GPU, G_PC_GPUT, G_PC_RAM, G_NAS_CPU, G_NAS_CPUT, G_NAS_RAM, G_NAS_GPU, G_NAS_GPUT,
                         G_PR_NOZ, G_PR_BED,
                         G_ARRAY };  // also indexes the detail table in drawDetail; ARRAY opens the storage page instead
@@ -272,6 +274,7 @@ static int8_t radarAlert = -1;  // weather radar: the alert sheet shows this ale
 static uint8_t jfTab = 0, netTab = 0, netPage = 0;  // tabs: Now playing / Recently added; Overview / Devices / Speed
 static int netPauseReq = -1;
 static bool netBlocking = true;  // as last drawn: what the pause button does
+static int claudeWin = 1;        // the Claude tab's graph: 0 24 h, 1 7 d
 static int netWin = 0;           // the Speed chart's window: 0 5 min, 1 1 h, 2 24 h, 3 7 d
 static int netQWin = 1;          // the Overview's queries graph: 0 1 h, 1 12 h, 2 24 h
 enum : uint8_t { NET_PAUSE, NET_PAGE, NET_WIN, NET_QWIN = NET_WIN + 4 };  // ACT_NET; + 0..3: the Speed chart's window,
@@ -311,7 +314,11 @@ static void openFunction() {  // switch to the Function's app (or the launcher),
   if (!home) openApp(settings.function);
 }
 void uiHome() { detail = DET_NONE; page = Page(settings.startPage); openFunction(); }
-void uiNextPage() { if (detail == DET_NONE && !home && app == FN_STATS) page = Page((page + 1) % STATS_PAGES); }
+// Server Stats' dock: the start pages, then Claude (its page number comes after the old printer page).
+constexpr int STATS_TABS = STATS_PAGES + 1;
+static int statsTab(Page p) { return p == PAGE_CLAUDE ? STATS_PAGES : p; }
+static Page tabPage(int i) { return i == STATS_PAGES ? PAGE_CLAUDE : Page(i); }
+void uiNextPage() { if (detail == DET_NONE && !home && app == FN_STATS) page = tabPage((statsTab(page) + 1) % STATS_TABS); }
 
 void uiSwipe(int dir) {  // +1 = next page, -1 = previous; in a detail view any swipe just closes it
   if (detail != DET_NONE) { detail = DET_NONE; return; }
@@ -325,7 +332,7 @@ void uiSwipe(int dir) {  // +1 = next page, -1 = previous; in a detail view any 
   if (!home && app == FN_JELLYFIN) { jfTab ^= 1; return; }  // two tabs each: either way is the other one
   if (!home && app == FN_NETWORK) { netTab = (netTab + 3 + dir) % 3; netPage = 0; return; }
   if (home || app != FN_STATS) return;
-  page = Page((page + STATS_PAGES + dir) % STATS_PAGES);
+  page = tabPage((statsTab(page) + STATS_TABS + dir) % STATS_TABS);
 }
 
 static void applyOp(uint8_t op);
@@ -350,7 +357,8 @@ void uiTap(int x, int y) {
     const Hit& t = hits[i];
     if (x < t.x || y < t.y || x >= t.x + t.w || y >= t.y + t.h) continue;
     switch (t.act) {
-      case ACT_PAGE: page = Page(t.arg); return;
+      case ACT_PAGE: page = tabPage(t.arg); home = false; app = FN_STATS; return;  // also Home's Claude row
+      case ACT_CLAUDE: claudeWin = t.arg; return;
       case ACT_GAUGE:
         if (t.arg == G_ARRAY) { page = PAGE_STORAGE; return; }  // the array has its own page
         detail = DET_GAUGE; detailGauge = t.arg; return;
@@ -700,8 +708,8 @@ static void dock(const char* const* labels, int n, int sel, Act act) {
 
 // Server Stats' tabs, in the dock.
 static void tabStrip(Page pg) {
-  static const char* const tabs[] = {"Desktop", "NAS", "Storage", "Docker"};
-  dock(tabs, STATS_PAGES, pg, ACT_PAGE);
+  static const char* const tabs[STATS_TABS] = {"Desktop", "NAS", "Storage", "Docker", "Claude"};
+  dock(tabs, STATS_TABS, statsTab(pg), ACT_PAGE);
 }
 
 // A value for a hero card: number and unit apart, a caption, and its severity colour (series colour = normal). f: how
@@ -785,6 +793,67 @@ static void drawPcPage(const Data& d, bool on) {
            {&hPcGpu, C_PINK, 0, 100, true, false}, {&hPcGpuT, C_ORCHID, 20, 100, true, false});
   barCard(M, TOP + ch + 12, BODY_W, STATS_BOTTOM - (TOP + ch + 12), ICON_MEMORY_ALT_FILL, C_VIOLET, "Memory", ram, 85, 95,
           G_PC_RAM);
+}
+
+// "resets in 2 h 14 min", "resets in 3 d 4 h"; "" = unknown
+static void fmtReset(char* b, size_t n, int32_t s) {
+  if (s < 0) snprintf(b, n, "%s", "");
+  else if (s >= 86400) snprintf(b, n, "resets in %d d %d h", int(s / 86400), int(s % 86400 / 3600));
+  else if (s >= 3600) snprintf(b, n, "resets in %d h %d min", int(s / 3600), int(s % 3600 / 60));
+  else snprintf(b, n, "resets in %d min", int(std::max<int32_t>(1, s / 60)));
+}
+static uint32_t claudeLight(int level) { return level < 0 ? C_DIM : level == 0 ? C_GREEN : level == 1 ? C_AMBER : C_RED; }
+static void netTile(int x, int y, int w, int h, const char* lab, const char* v, const char* unit, float frac = NAN,
+                    uint32_t col = C_TEXT, const char* right = nullptr);
+static void segmented(int rx, int cy, const char* const* labels, int n, int sel, uint8_t opBase, int sw = 62,
+                      Act act = ACT_SET, uint32_t track = 0, uint32_t accent = 0);
+
+// The Claude tab: the plan's usage (Claude Code's status line on the PC posts it to the hub, tools/claude_statusline.py)
+// and status.claude.com, then both windows' usage over the last 24 h or 7 d.
+static void drawClaudePage(const Data& d) {
+  const ClaudeUse& c = d.claude;
+  const int tw = (BODY_W - 24) / 3, th = 116;
+  char a[16], b[40];
+  auto use = [&](int x, const char* lab, float v, int32_t left) {
+    snprintf(a, sizeof a, isnan(v) ? "--" : "%.0f", v);
+    fmtReset(b, sizeof b, isnan(v) ? -1 : left);
+    netTile(x, TOP, tw, th, lab, a, isnan(v) ? "" : "%", isnan(v) ? 0 : v / 100, isnan(v) ? C_DIM : sev(v, 75, 90, C_CYAN), b);
+  };
+  use(M, "5-hour limit", c.h5, c.h5In);
+  use(M + tw + 12, "Weekly limit", c.wk, c.wkIn);
+  const int sx = M + 2 * (tw + 12);
+  card(sx, TOP, tw, th);
+  label(sx + 16, TOP + 24, "Status", C_MUTED);
+  led(sx + 20, TOP + 62, claudeLight(c.level));
+  textFit(sx + 36, TOP + 62, c.level < 0 ? "No answer from the hub" : c.desc, tw - 52, F_BODY, C_TEXT, middle_left);
+  const int32_t ag = c.ageS;
+  if (ag < 0) snprintf(b, sizeof b, "No usage from Claude Code yet");
+  else if (ag < 60) snprintf(b, sizeof b, "Usage just now");
+  else if (ag < 3600) snprintf(b, sizeof b, "Usage %d min ago", int(ag / 60));
+  else if (ag < 86400) snprintf(b, sizeof b, "Usage %d h ago", int(ag / 3600));
+  else snprintf(b, sizeof b, "Usage %d d ago", int(ag / 86400));
+  label(sx + 16, TOP + th - 24, b, ag >= 0 && ag < 3600 ? C_MUTED : C_DIM);
+
+  // the graph: one lane per window, on a fixed 0-100% scale
+  const int cy0 = TOP + th + 12, ch = STATS_BOTTOM - cy0;
+  card(M, cy0, BODY_W, ch);
+  static const char* const WL[] = {"24 h", "7 d"};
+  segmented(M + 16 + 2 * 76 + 6, cy0 + 28, WL, 2, claudeWin, 0, 76, ACT_CLAUDE);
+  const int px = M + 130, pw = BODY_W - 130 - 20, py = cy0 + 62, lh = (ch - 62 - 36 - 16) / 2;
+  const struct { const char* name; const Hist* h; uint32_t col; } lanes[] = {{"5-hour", &hClaude5, C_CYAN},
+                                                                             {"Weekly", &hClaudeWk, C_VIOLET}};
+  for (int i = 0; i < 2; i++) {
+    const int y = py + i * (lh + 16);
+    label(M + 18, y + lh / 2, lanes[i].name, C_MUTED);
+    if (lanes[i].h->count) chart(px, y, pw, lh, *lanes[i].h, lanes[i].col, 0, 100, false);
+    else spr.drawFastHLine(px, y + lh, pw, C_LINE);
+  }
+  if (!hClaude5.count && !hClaudeWk.count)
+    text(px + pw / 2, py + lh + 8, "Recording: the hub has no usage for this window yet", F_STAT, C_DIM, middle_center);
+  const int ay = py + 2 * lh + 16 + 20;
+  label(px, ay, claudeWin ? "-7 d" : "-24 h", C_DIM);
+  label(px + pw / 2, ay, claudeWin ? "-3.5 d" : "-12 h", C_DIM, middle_center);
+  label(px + pw, ay, "Now", C_DIM, middle_right);
 }
 
 static float arrayPct(const Data& d, bool unraidOn) {
@@ -1784,8 +1853,8 @@ static int stepper(int rx, int cy, const char* value, uint8_t opDn, uint8_t opUp
 }
 
 // A row of detents: the chosen one lit off-white with dark text. track: the backing (0 = the usual).
-static void segmented(int rx, int cy, const char* const* labels, int n, int sel, uint8_t opBase, int sw = 62,
-                      Act act = ACT_SET, uint32_t track = 0, uint32_t accent = 0) {
+static void segmented(int rx, int cy, const char* const* labels, int n, int sel, uint8_t opBase, int sw, Act act,
+                      uint32_t track, uint32_t accent) {
   const int sh = 40, x0 = rx - n * sw - 6;
   spr.fillSmoothRoundRect(x0, cy - sh / 2, n * sw + 6, sh, sh / 2, C_LINE);
   spr.fillSmoothRoundRect(x0 + 1, cy - sh / 2 + 1, n * sw + 4, sh - 2, sh / 2 - 1, track ? track : mix(C_TRACK, C_CARD, 0.3f));
@@ -2052,9 +2121,11 @@ int uiStatsGroup() {
   if (detail == DET_CTR) return 3;
   if (detail == DET_NONE && !home && app == FN_PRINTER && prTab == PR_TEMPS) return 4;
   if (detail != DET_NONE || home || app != FN_STATS) return -1;
-  return page == PAGE_PC ? 0 : page == PAGE_NAS ? 1 : page == PAGE_STORAGE ? 2 : page == PAGE_DOCKER ? 3 : -1;
+  return page == PAGE_PC ? 0 : page == PAGE_NAS ? 1 : page == PAGE_STORAGE ? 2 : page == PAGE_DOCKER ? 3 :
+         page == PAGE_CLAUDE ? 5 : -1;
 }
 const char* uiStatsWindow() {
+  if (uiStatsGroup() == 5) return claudeWin ? "7d" : "24h";  // its own window: usage moves over hours and days
   switch (settings.graphMin) {
     case GRAPH_6H: return "6h";
     case GRAPH_24H: return "24h";
@@ -2070,6 +2141,7 @@ static Hist* fedHist(int group, const char* key) {
   if (group == 0) { for (const E& e : pc) if (!strcmp(e.k, key)) return e.h; return nullptr; }
   if (group == 1) { for (const E& e : nas) if (!strcmp(e.k, key)) return e.h; return nullptr; }
   if (group == 4) return !strcmp(key, "noz") ? &hPrNoz : !strcmp(key, "bed") ? &hPrBed : nullptr;
+  if (group == 5) return !strcmp(key, "five_hour") ? &hClaude5 : !strcmp(key, "seven_day") ? &hClaudeWk : nullptr;
   const char* slash = strrchr(key, '/');  // disks: "<name>/temp", "<name>/pct"; docker: "<name>/cpu", "<name>/mem_mb"
   if (!slash || (group != 2 && group != 3)) return nullptr;
   char name[28];
@@ -2286,8 +2358,8 @@ static void fmtCount(char* buf, size_t n, int v) {
 }
 
 // A reading module: its label, a big value with its unit, and optionally an LED meter or a line at the right.
-static void netTile(int x, int y, int w, int h, const char* lab, const char* v, const char* unit, float frac = NAN,
-                    uint32_t col = C_TEXT, const char* right = nullptr) {
+static void netTile(int x, int y, int w, int h, const char* lab, const char* v, const char* unit, float frac,
+                    uint32_t col, const char* right) {
   card(x, y, w, h);
   label(x + 16, y + 24, lab, C_MUTED);
   const int base = isnan(frac) ? y + h - 20 : y + h - 40;
@@ -3331,7 +3403,8 @@ static void drawLauncher(const Data& d, const Status& s, const tm* t) {
   {  // Claude: status.claude.com's light, the plan's 5-hour and weekly usage (amber from 75%, red from 90%)
     const ClaudeUse& c = d.claude;
     const int y = 476 + 3 * 32;
-    led(lx + 4, y, c.level < 0 ? C_DIM : c.level == 0 ? C_GREEN : c.level == 1 ? C_AMBER : C_RED);
+    led(lx + 4, y, claudeLight(c.level));
+    hit(lx - 8, y - 16, 450, 32, ACT_PAGE, STATS_PAGES);  // opens Server Stats' Claude tab
     text(lx + 20, y, "CLAUDE", F_BODY, C_TEXT, middle_left);
     char h5[8] = "--", wk[8] = "--";
     if (!isnan(c.h5)) snprintf(h5, sizeof h5, "%.0f%%", c.h5);
@@ -3497,6 +3570,11 @@ void uiDraw(const Data& d, const Status& s, const tm* clock, bool night, const S
     case PAGE_STORAGE:
       statusBar(clock, s.wifi, ICON_HARD_DRIVE_FILL, C_CYAN, "Storage", NAS_NAME " array", 0, s.unraid, offTxt[2], false, true);
       drawStoragePage(d, s.unraid);
+      break;
+    case PAGE_CLAUDE:
+      statusBar(clock, s.wifi, ICON_SHOW_CHART_FILL, C_CYAN, "Claude", d.claude.level < 0 ? "status unknown" : d.claude.desc,
+                claudeLight(d.claude.level), true, "", false, true);
+      drawClaudePage(d);
       break;
     default: {
       int running = 0;
