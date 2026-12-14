@@ -834,26 +834,45 @@ static void drawClaudePage(const Data& d) {
   else snprintf(b, sizeof b, "Usage %d d ago", int(ag / 86400));
   label(sx + 16, TOP + th - 24, b, ag >= 0 && ag < 3600 ? C_MUTED : C_DIM);
 
-  // the graph: one lane per window, on a fixed 0-100% scale
-  const int cy0 = TOP + th + 12, ch = STATS_BOTTOM - cy0;
-  card(M, cy0, BODY_W, ch);
+  // two charts, 5-hour and weekly, as bars like the Network overview's on a fixed 0-100% scale: each bar the highest
+  // reading in its stretch (32 min of the 24 h, 3.7 h of the 7 d). Either card's switch sets both windows.
+  const int cy0 = TOP + th + 12, ch = STATS_BOTTOM - cy0, cw = (BODY_W - 12) / 2;
   static const char* const WL[] = {"24 h", "7 d"};
-  segmented(M + 16 + 2 * 76 + 6, cy0 + 28, WL, 2, claudeWin, 0, 76, ACT_CLAUDE);
-  const int px = M + 130, pw = BODY_W - 130 - 20, py = cy0 + 62, lh = (ch - 62 - 36 - 16) / 2;
-  const struct { const char* name; const Hist* h; uint32_t col; } lanes[] = {{"5-hour", &hClaude5, C_CYAN},
-                                                                             {"Weekly", &hClaudeWk, C_VIOLET}};
-  for (int i = 0; i < 2; i++) {
-    const int y = py + i * (lh + 16);
-    label(M + 18, y + lh / 2, lanes[i].name, C_MUTED);
-    if (lanes[i].h->count) chart(px, y, pw, lh, *lanes[i].h, lanes[i].col, 0, 100, false);
-    else spr.drawFastHLine(px, y + lh, pw, C_LINE);
-  }
-  if (!hClaude5.count && !hClaudeWk.count)
-    text(px + pw / 2, py + lh + 8, "Recording: the hub has no usage for this window yet", F_STAT, C_DIM, middle_center);
-  const int ay = py + 2 * lh + 16 + 20;
-  label(px, ay, claudeWin ? "-7 d" : "-24 h", C_DIM);
-  label(px + pw / 2, ay, claudeWin ? "-3.5 d" : "-12 h", C_DIM, middle_center);
-  label(px + pw, ay, "Now", C_DIM, middle_right);
+  constexpr int BARS = 45;  // 8 of the hub's 360 points each
+  auto barChart = [&](int x, const char* name, const Hist& h) {
+    card(x, cy0, cw, ch);
+    label(x + 18, cy0 + 28, name, C_MUTED);
+    segmented(x + cw - 16, cy0 + 28, WL, 2, claudeWin, 0, 66, ACT_CLAUDE);
+    const int gx = x + 60, gw = cw - 60 - 16, gy = cy0 + 62, gh = ch - 104;
+    for (int g : {50, 100}) {
+      const int y = gy + gh - gh * g / 100;
+      spr.drawFastHLine(gx, y, gw, C_GRID);
+      snprintf(a, sizeof a, "%d%%", g);
+      text(gx - 8, y, a, F_SMALL, C_DIM, middle_right);
+    }
+    float v[BARS];  // newest at the right; NaN = no reading in that stretch
+    for (int k = 0; k < BARS; k++) v[k] = NAN;
+    for (int i = 0; i < h.count; i++) {
+      const int k = BARS - 1 - (h.count - 1 - i) / (HIST_N / BARS);
+      const float r = h.at(i);
+      if (k >= 0 && !isnan(r)) v[k] = isnan(v[k]) ? r : fmaxf(v[k], r);
+    }
+    bool any = false;
+    for (int k = 0; k < BARS; k++) {
+      const int x0 = gx + (gw + 3) * k / BARS, x1 = gx + (gw + 3) * (k + 1) / BARS - 3;
+      const int bh = isnan(v[k]) ? 0 : std::min(gh, int(gh * v[k] / 100 + 0.5f));
+      if (bh > 0) spr.fillRect(x0, gy + gh - bh, x1 - x0, bh, sev(v[k], 75, 90, C_CYAN));
+      else spr.fillRect(x0, gy + gh - 2, x1 - x0, 2, C_TRACK);
+      any |= !isnan(v[k]);
+    }
+    if (!any) text(gx + gw / 2, gy + gh / 2, "Recording...", F_STAT, C_DIM, middle_center);
+    const int ay = gy + gh + 20;
+    label(gx, ay, claudeWin ? "-7 d" : "-24 h", C_DIM);
+    label(gx + gw / 2, ay, claudeWin ? "-3.5 d" : "-12 h", C_DIM, middle_center);
+    label(gx + gw, ay, "Now", C_DIM, middle_right);
+  };
+  barChart(M, "5-hour", hClaude5);
+  barChart(M + cw + 12, "Weekly", hClaudeWk);
 }
 
 static float arrayPct(const Data& d, bool unraidOn) {
