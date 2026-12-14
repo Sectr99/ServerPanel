@@ -48,6 +48,13 @@ A launcher app (also available as a panel Function) that shows what's playing on
 
 It only polls Spotify while it's on screen. Some devices, most phones among them, don't let the Web API set their volume; the volume bar then shows "fixed". Track names use the panel's font, which only has plain ASCII characters, so accents and other scripts don't show.
 
+## Claude usage (optional)
+Home's Systems list has a Claude row: a light for status.claude.com (green, amber, red) and your plan's 5-hour and weekly usage. The status needs nothing. The usage comes from Claude Code (Pro or Max plan) on the PC, which hands it to its status line: add this to `~/.claude/settings.json` (your path to the repo; the script reads `HUB_URL` and `HUB_TOKEN` from `src/config.h`):
+```json
+"statusLine": {"type": "command", "command": "python D:/path/to/ServerPanel/tools/claude_statusline.py"}
+```
+Claude Code then shows the usage at the bottom and posts it to the hub as it changes. It only updates while Claude Code runs.
+
 ## Jellyfin (optional)
 The Jellyfin app shows who's watching what (direct play or transcoding, with progress), the newest additions as posters, and the library's size.
 1. In Jellyfin's **Dashboard > API Keys**, add a key named "ServerPanel".

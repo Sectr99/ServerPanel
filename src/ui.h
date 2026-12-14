@@ -91,6 +91,10 @@ int uiNetQueryWin();          // the Overview's queries graph window (0 1 h, 1 1
 bool uiNetDevicesWanted();     // the Network app's Devices tab is showing (the task polls the device list then)
 int uiTakeNetPause();          // once after the pause button: seconds to pause blocking for, 0 = resume; else -1
 
+// The Claude row on Home, from the hub: status.claude.com's indicator and the plan's usage that Claude Code's status line
+// posts (tools/claude_statusline.py). level: 0 operational, 1 minor/maintenance, 2 major, 3 critical, -1 unknown.
+struct ClaudeUse { int8_t level = -1; float h5 = NAN, wk = NAN; };
+
 struct Data {
   float pcCpu = NAN, pcCpuT = NAN, pcGpu = NAN, pcGpuT = NAN, pcRam = NAN;
   float nasCpu = NAN, nasCpuT = NAN, nasGpu = NAN, nasGpuT = NAN, nasRam = NAN, nasRx = NAN, nasTx = NAN;  // rx/tx in bit/s
@@ -102,6 +106,7 @@ struct Data {
   PrintLog prints;
   Jellyfin jf;  // these two come from their own tasks: loop() copies them in after taking shared
   NetStats net;
+  ClaudeUse claude;
 };
 
 // Saved in settings by number (startPage): only append.

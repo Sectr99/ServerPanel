@@ -206,6 +206,18 @@ and hands every panel the newest frame: a long poll that answers once there's a 
 1280x720 JPEG, ~46 KB, `X-Frame: <its number>`), or `204` after 2 s with none (the stream starting, or stopped: frames
 over 5 s old aren't served). About 1 frame a second.
 
+**Claude** (hub 0.7.0, no config): `"claude": {"up", "error", "level", "desc", "five_hour", "seven_day", "age_s"}` for
+the Claude row on Home. `level` is status.claude.com's overall indicator, polled every minute (0 operational, 1 minor
+or maintenance, 2 major, 3 critical); `desc` its text. `five_hour` and `seven_day` are the Claude plan's usage in
+percent, `null` until Claude Code has posted one, 0 once a window's reset time passes; `age_s` is how old that post is.
+
+### `POST /api/v1/claude`
+
+Hub 0.7.0: `tools/claude_statusline.py`, Claude Code's status line on the PC, posts the `rate_limits` object Claude
+Code hands it (`{"five_hour": {"used_percentage", "resets_at"}, "seven_day": {...}}`, Pro/Max plans only) each time
+the status line updates; the hub keeps the latest in memory (a restart forgets it until the next post). There's no
+API for plan usage, so it only moves while Claude Code is running; use on claude.ai shows up at the next post.
+
 ### `GET /api/v1/proxy?url=<https URL, percent-encoded>` and `/api/v1/spotify/<path>`
 
 Hub 0.6.0: HTTPS on the panels' behalf, so the panels open no TLS connection (each cost internal RAM they can't

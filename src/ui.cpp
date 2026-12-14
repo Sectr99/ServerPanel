@@ -3328,6 +3328,18 @@ static void drawLauncher(const Data& d, const Status& s, const tm* t) {
     upcase(buf, sizeof buf, sys[i].ok ? sys[i].val : "Offline");
     text(lx + 430, y, buf, F_MONO, C_MUTED, middle_right);
   }
+  {  // Claude: status.claude.com's light, the plan's 5-hour and weekly usage (amber from 75%, red from 90%)
+    const ClaudeUse& c = d.claude;
+    const int y = 476 + 3 * 32;
+    led(lx + 4, y, c.level < 0 ? C_DIM : c.level == 0 ? C_GREEN : c.level == 1 ? C_AMBER : C_RED);
+    text(lx + 20, y, "CLAUDE", F_BODY, C_TEXT, middle_left);
+    char h5[8] = "--", wk[8] = "--";
+    if (!isnan(c.h5)) snprintf(h5, sizeof h5, "%.0f%%", c.h5);
+    if (!isnan(c.wk)) snprintf(wk, sizeof wk, "%.0f%%", c.wk);
+    snprintf(buf, sizeof buf, "5H %s  WK %s", h5, wk);
+    const float top = isnan(c.h5) ? c.wk : isnan(c.wk) ? c.h5 : fmaxf(c.h5, c.wk);
+    text(lx + 430, y, buf, F_MONO, isnan(top) ? C_MUTED : sev(top, 75, 90, C_MUTED), middle_right);
+  }
 
   // the apps
   const bool spOn = spSetUp();

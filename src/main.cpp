@@ -15,7 +15,6 @@
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_mipi_dsi.h>
 #include <esp_ldo_regulator.h>
-#include <mbedtls/platform.h>
 #include "config.h"
 #include "ui.h"
 #include "services.h"
@@ -156,6 +155,9 @@ static void fetchStats(Data& d) {
       strlcpy(j.name, r["name"] | "", sizeof j.name);
     }
   }
+  JsonObjectConst cl = doc["claude"];
+  d.claude.level = cl["up"] ? (cl["level"] | -1) : -1;
+  d.claude.h5 = num(cl["five_hour"]); d.claude.wk = num(cl["seven_day"]);
   if (pc["up"]) {
     d.pcCpu = num(pc["cpu"]); d.pcCpuT = num(pc["cpu_t"]); d.pcGpu = num(pc["gpu"]); d.pcGpuT = num(pc["gpu_t"]);
     d.pcRam = num(pc["ram"]);
@@ -582,18 +584,7 @@ static void cardChores(long minute) {
 }
 
 // ---------- main ----------
-// TLS memory in PSRAM. This framework build allocates all of mbedTLS in internal RAM (MBEDTLS_INTERNAL_MEM_ALLOC):
-// ~35 KB per connection plus ~30 KB during a handshake, which ran internal RAM out and wedged the Wi-Fi link (the
-// camera, the radar, then Spotify). Swapping the allocator at runtime does what MBEDTLS_EXTERNAL_MEM_ALLOC would,
-// without rebuilding the framework; the crypto drivers already bounce PSRAM buffers for DMA. Internal RAM is the
-// fallback if PSRAM is ever full.
-static void* tlsCalloc(size_t n, size_t size) {
-  void* p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  return p ? p : heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-}
-
 void setup() {
-  mbedtls_platform_set_calloc_free(tlsCalloc, heap_caps_free);  // before any TLS connection exists
   Serial.begin(115200);
   delay(300);
   logOut.printf("boot: reset reason %d (1 power-on, 3 software, 4 crash, 6/7 watchdog, 9 brownout)\n", esp_reset_reason());

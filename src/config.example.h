@@ -45,7 +45,6 @@
 // One only: the printer's camera takes few connections.
 #define TIMELAPSE_MAC ""
 #define PRINTER_NAME "P1S"
-#define PRINTER_SUB  "Bambu Lab 3D printer"
 
 // --- Weather radar app: NOAA MRMS radar (US only) over an Esri dark gray map. These are first-boot defaults: the
 // location can be changed on the panel (radar app > gear), which looks the ZIP up at api.zippopotam.us ---

@@ -11,6 +11,11 @@ Where things stand, to resume from. Update this file at the end of a session. De
 
 Panel C was faulty and returned. IPs and MACs: comments in `ota.ini` (git-ignored). Flash any panel by IP: `pio run -e p4-ota -t upload --upload-port <ip>`. Location (radar ZIP) and settings are per panel.
 
+## New: Claude row on Home (2026-12-14; hub 0.7.0 released; firmware not flashed yet: OTA and mDNS from the PC failed that morning)
+- Home's Systems list has a fourth row, CLAUDE: a light for status.claude.com's overall indicator (the hub polls it every minute) and the plan's 5-hour and weekly usage, amber from 75%, red from 90%.
+- Usage has no API: `tools/claude_statusline.py` is Claude Code's status line on the PC and posts its `rate_limits` to the hub's `POST /api/v1/claude`; it only moves while Claude Code runs. The `statusLine` entry is in the user's `~/.claude/settings.json` (SETUP.md).
+- Also 2026-12-13/14: the dead mbedTLS PSRAM allocator swap and the unused `PRINTER_SUB` define removed (on B only).
+
 ## New: firmware optimization pass (2026-12-13; on all three panels)
 - Internal RAM: graph points share the PSRAM pool with the peaks (`Hist::v` is a pointer); `Data` (shared and loop's copy) and services' Jellyfin/NetStats copies in PSRAM via `psNew<T>()` (psram_json.h). Static internal RAM 229 KB -> 83 KB; free internal RAM after boot ~170 KB -> ~300 KB, lowest ~200 KB with camera, radar and Spotify all used.
 - Task stacks cut to measured peaks (the "stacks free" log line every 10 min; Spotify logs its own when it stops): loop 24->18 KB (peak ~9.6), fetch 12->8 (2.6), printer-cam 16->8 (1.8), services 16->10 (2.5), spotify 16->10 (album art decodes fine), radar stays 16 (8.7).
@@ -87,7 +92,7 @@ The user chose mockup B "Instrument" (Design canvas artifact https://claude.ai/a
 
 ## New: Spotify app (2026-10-27; working on panel D, committed)
 Launcher app and Function (`FN_SPOTIFY`): `src/spotify.cpp` + the screen in ui.cpp; setup in SETUP.md (the user's Spotify developer app, Premium, `tools/spotify_auth.py`; done, values in config.h). The launcher became two wide tiles over three. Tested on D: state, art, next/previous, volume and seek by tap or drag (a drag that starts on a slider sets it on release: `uiDrag`, `GEST_DRAG`). Fixed on the way:
-- Opening it wedged the Wi-Fi link (internal RAM 35-39 KB): mbedTLS now allocates in PSRAM (`tlsCalloc` in main.cpp), for every TLS user. Printer MQTT dropped from ~35 KB to ~10 KB internal.
+- Opening it wedged the Wi-Fi link (internal RAM 35-39 KB): mbedTLS then allocated in PSRAM (a `tlsCalloc` swap in main.cpp, removed once the panels stopped using TLS). Printer MQTT dropped from ~35 KB to ~10 KB internal.
 - Album art fetched whole dipped RAM to 40 KB (TCP window queued in internal RAM for an idle-priority reader): now 16 KB Range pieces. Lowest seen since: 105 KB.
 - HTTP 204 replies (volume, seek) hung the task: HTTPClient read on with no Content-Length. Not read now.
 The screen is now Car Thing style (art-tinted background, big title, button strip, volume slider in the strip), and every icon on the panel is a Material Symbol (`tools/mkfonts.py icons`).

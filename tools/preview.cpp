@@ -102,6 +102,10 @@ int main(int argc, char** argv) {
     d.pcCpu = 3; d.pcCpuT = 36; d.pcGpu = 1; d.pcGpuT = 33; d.pcRam = 21;
     d.nasCpu = 2; d.nasCpuT = 41; d.nasGpu = 0; d.nasGpuT = 34; d.nasRam = 14; d.nasRx = 0.2e6f; d.nasTx = 0.1e6f;
   }
+  // Claude on Home: operational (hot: a major outage, the weekly limit nearly used; offline: no hub reading)
+  d.claude = {0, 42, 18};
+  if (sc == HOT) d.claude = {2, 64, 93};
+  else if (sc == OFFLINE) d.claude = {};
 
   // Printer: mid-print (hot: paused on a filament runout with an error and Ludicrous speed; idle: finished).
   Printer& p = d.pr;

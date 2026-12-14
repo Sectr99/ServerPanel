@@ -11,7 +11,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 STARTED = time.time()
 STEP = 5          # s between router traffic readings (lined up with the clock)
 RATE_WINDOW = 15  # s: speeds are taken over at least this (the meter moves in whole MB above 10 GB)
@@ -488,6 +488,38 @@ class Unraid(Poller):
         self.disks, self.size_kb, self.free_kb = disks, size, free
 
 
+class Claude(Poller):
+    """status.claude.com's overall indicator every minute, plus the Claude plan's usage (5-hour and weekly windows) that
+    tools/claude_statusline.py posts from Claude Code's status line whenever it updates."""
+    step, down = 60, "No answer from status.claude.com"
+    LEVEL = {"none": 0, "maintenance": 1, "minor": 1, "major": 2, "critical": 3}
+
+    def __init__(self):
+        super().__init__("claude")
+        self.level, self.desc, self.usage, self.usage_at = None, "", {}, 0.0
+
+    def poll(self):
+        s = get_json("https://status.claude.com/api/v2/summary.json")["status"]
+        self.level, self.desc = self.LEVEL.get(s.get("indicator"), 2), str(s.get("description", ""))[:60]
+
+    def post(self, rl):
+        """rate_limits from Claude Code's status line input: {"five_hour": {"used_percentage", "resets_at"}, "seven_day": ...}"""
+        u = {}
+        for k in ("five_hour", "seven_day"):
+            w = rl.get(k)
+            if isinstance(w, dict) and num(w.get("used_percentage")) is not None:
+                u[k] = (num(w["used_percentage"]), num(w.get("resets_at")) or 0)
+        if not u:
+            raise ValueError
+        self.usage, self.usage_at = self.usage | u, time.time()
+
+    def json(self, now):
+        # a window that reset since the last post is empty again
+        pct = {k: None if k not in self.usage else 0.0 if 0 < self.usage[k][1] <= now else round(self.usage[k][0], 1)
+               for k in ("five_hour", "seven_day")}
+        return {"level": self.level, "desc": self.desc, **pct, "age_s": int(now - self.usage_at) if self.usage_at else None}
+
+
 class Printer(Source):
     """A Bambu P1 printer's LAN MQTT broker (TLS 8883, user bblp, the LAN access code): one connection for every panel.
     Reports carry only what changed, so they're merged; a pushall on connect fills in everything once. Also the print
@@ -866,10 +898,11 @@ class Hub:
         self.camera = Camera(pr, store) if self.printer else None
         sp = cfg.get("spotify", {})
         self.spotify = Spotify(sp) if sp.get("refresh") and sp.get("client_id") else None
+        self.claude = Claude()
         self.history = StatsHistory(self, store)
 
     def sources(self):
-        return [s for s in (self.pc, self.nas, self.unraid, self.docker, self.printer, self.router, *self.pis) if s]
+        return [s for s in (self.pc, self.nas, self.unraid, self.docker, self.printer, self.router, *self.pis, self.claude) if s]
 
     def start(self):
         for s in self.sources():
@@ -953,7 +986,8 @@ class Hub:
                 "unraid": part(self.unraid, 70, **({"disks": self.unraid.disks, "array_size_kb": self.unraid.size_kb,
                                                      "array_free_kb": self.unraid.free_kb} if self.unraid else {})),
                 "docker": part(self.docker, 30, **({"containers": self.docker.list} if self.docker else {})),
-                "printer": part(self.printer, 90, **(self.printer.v if self.printer else {}))}
+                "printer": part(self.printer, 90, **(self.printer.v if self.printer else {})),
+                "claude": part(self.claude, 180) | self.claude.json(time.time())}
 
 
 def handler(hub, token):
@@ -1079,6 +1113,12 @@ def handler(hub, token):
                 return self.spotify("POST")
             if not self.authed():
                 return
+            if self.path == "/api/v1/claude":  # from tools/claude_statusline.py: Claude Code's rate_limits
+                try:
+                    hub.claude.post(json.loads(self.body(4096) or b"{}"))
+                except (ValueError, AttributeError):
+                    return self.reply(400, {"error": "body: Claude Code's rate_limits object"})
+                return self.reply(200, hub.claude.json(time.time()))
             if self.path != "/api/v1/network/pihole/blocking":
                 return self.reply(404, {"error": "not found"})
             try:
@@ -1184,6 +1224,17 @@ def selftest():
     a.sendall(b"\x30" + bytes([len(body) & 127 | 128, len(body) >> 7]) + body)
     assert Printer.packet(b) == (0x30, body)
     a.close(); b.close()
+    c = Claude()  # plan usage: a window past its reset time reads 0, a window not posted stays unknown
+    c.post({"five_hour": {"used_percentage": 42.25, "resets_at": 1000}, "seven_day": {"used_percentage": 18}})
+    j = c.json(999)
+    assert j["five_hour"] == 42.2 and j["seven_day"] == 18 and c.json(1000)["five_hour"] == 0.0
+    c.post({"five_hour": {"used_percentage": 5, "resets_at": 9000}})   # a post with one window keeps the other
+    assert c.json(2000)["seven_day"] == 18 and c.json(2000)["five_hour"] == 5
+    try:
+        c.post({"cost": 1})
+        assert False
+    except ValueError:
+        pass
     print("selftest ok")
 
 
