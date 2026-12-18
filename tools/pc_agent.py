@@ -1,4 +1,4 @@
-"""ServerPanel PC agent: sends this PC's CPU and GPU load and temperature and its RAM use to the hub every 2 s, in place of
+"""ServerPanel PC agent: sends this PC's CPU and GPU load and temperature, RAM use and network rates to the hub every 2 s, in place of
 LibreHardwareMonitor's web server. Nothing listens on the PC. Readings it can't send (the hub or the network is down) are
 kept, up to an hour, and sent when the hub is back, so the graphs have no gap.
 
@@ -14,7 +14,7 @@ Uses PawnIO (https://github.com/namazso/PawnIO, Copyright (C) namazso): its user
 called from the installed copy, and its IntelMSR module from https://github.com/namazso/PawnIO.Modules (LGPL-2.1). Neither
 is shipped here: install PawnIO from https://pawnio.eu.
 """
-import ctypes, http.client, json, logging, logging.handlers, sys, threading, time, tomllib, urllib.parse
+import ctypes, http.client, json, logging, logging.handlers, math, sys, threading, time, tomllib, urllib.parse
 from collections import deque
 from ctypes import byref, c_double, c_size_t, c_uint32, c_ulonglong, c_void_p, c_wchar_p
 from pathlib import Path
@@ -69,31 +69,31 @@ def ram():
     return round(100 * (m.total - m.avail) / m.total, 1)
 
 
-class Gpu3D:
-    """The GPU's "3D" engine load, as Task Manager shows it (and LibreHardwareMonitor's D3D 3D): the sum over every
-    process's 3D engine counter."""
+class PdhSum:
+    """A Windows performance counter summed over its instances (a rate, over the time since the last reading). The GPU's
+    "3D" load, as Task Manager shows it: every process's 3D engine counter. The network: every physical adapter
+    (Windows lists no virtual ones, such as Tailscale's, under Network Interface; their traffic crosses a physical one)."""
     class ITEM(ctypes.Structure):
         _fields_ = [("name", c_wchar_p), ("status", c_uint32), ("value", c_double)]
 
-    def __init__(self):
+    def __init__(self, path):
         self.pdh = ctypes.WinDLL("pdh")
         self.pdh.PdhGetFormattedCounterArrayW.restype = c_uint32
         self.q, self.c = c_void_p(), c_void_p()
-        if self.pdh.PdhOpenQueryW(None, 0, byref(self.q)) or self.pdh.PdhAddEnglishCounterW(
-                self.q, r"\GPU Engine(*engtype_3D)\Utilization Percentage", 0, byref(self.c)):
-            raise OSError("no GPU Engine counters")
+        if self.pdh.PdhOpenQueryW(None, 0, byref(self.q)) or self.pdh.PdhAddEnglishCounterW(self.q, path, 0, byref(self.c)):
+            raise OSError(f"no counter {path}")
         self.pdh.PdhCollectQueryData(self.q)  # a rate: the first reading only starts it
 
-    def load(self):
+    def read(self):
         self.pdh.PdhCollectQueryData(self.q)
         size, n = c_uint32(0), c_uint32(0)
         if self.pdh.PdhGetFormattedCounterArrayW(self.c, 0x200, byref(size), byref(n), None) != 0x800007D2:  # MORE_DATA
-            return 0.0  # no process using the 3D engine
+            return 0.0  # no instances (no process using the 3D engine)
         buf = ctypes.create_string_buffer(size.value)
         if self.pdh.PdhGetFormattedCounterArrayW(self.c, 0x200, byref(size), byref(n), buf):
             return None
         items = ctypes.cast(buf, ctypes.POINTER(self.ITEM))
-        return round(min(100.0, sum(items[i].value for i in range(n.value) if items[i].status in (0, 1))), 1)
+        return sum(items[i].value for i in range(n.value) if items[i].status in (0, 1))
 
 
 class GpuTemp:
@@ -161,9 +161,17 @@ def sensors():
     """{key: () -> value} for every reading this PC can give; a missing one is logged and left out (null on the hub)."""
     out, cpu = {}, Cpu()
     out |= {"cpu": cpu.load, "ram": ram}
-    for key, make, fn in (("gpu", Gpu3D, "load"), ("gpu_t", GpuTemp, "read"), ("cpu_t", CpuTemp, "read")):
+
+    def pdh(path, scale, cap=None):  # None stays None (a failed read)
+        p = PdhSum(path)
+        return lambda: None if (v := p.read()) is None else round(min(v * scale, cap or math.inf), 1)
+    makers = {"gpu": lambda: pdh(r"\GPU Engine(*engtype_3D)\Utilization Percentage", 1, 100.0),
+              "gpu_t": lambda: GpuTemp().read, "cpu_t": lambda: CpuTemp().read,
+              "rx_bps": lambda: pdh(r"\Network Interface(*)\Bytes Received/sec", 8),  # bit/s, like the NAS's
+              "tx_bps": lambda: pdh(r"\Network Interface(*)\Bytes Sent/sec", 8)}
+    for key, make in makers.items():
         try:
-            out[key] = getattr(make(), fn)
+            out[key] = make()
         except OSError as e:
             log(f"{key}: off ({e})")
     return out

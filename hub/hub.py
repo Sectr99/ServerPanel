@@ -11,7 +11,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 STARTED = time.time()
 STEP = 5          # s between router traffic readings (lined up with the clock)
 RATE_WINDOW = 15  # s: speeds are taken over at least this (the meter moves in whole MB above 10 GB)
@@ -395,7 +395,7 @@ class Poller(Source):
 
 
 class PC(Poller):
-    KEYS = ("cpu", "cpu_t", "gpu", "gpu_t", "ram")
+    KEYS = ("cpu", "cpu_t", "gpu", "gpu_t", "ram", "rx_bps", "tx_bps")  # rx/tx: bit/s, from the agent (no LHM sensor IDs)
     down = "No answer from LibreHardwareMonitor"
 
     def __init__(self, cfg):
@@ -1330,6 +1330,8 @@ def selftest():
     for t in range(9000, 9030, 2):                      # live pushes for half a minute, then the network drops
         hp.add("pc", p.post({"samples": [[t, {"cpu": 20, "junk": 1}]]}, t + 0.3))
     assert p.last == 9028 and p.v["cpu"] == 20 and "junk" not in p.v and p.up(10)
+    assert p.post({"samples": [[9029, {"cpu": 20, "rx_bps": 8e6, "tx_bps": 1e6}]]}, 9029.2) and p.v["rx_bps"] == 8e6
+    p.last = 9028  # (as before this check, for the ones below)
     assert p.post({"samples": [[9028, {"cpu": 99}]]}, 9029) == [] and p.last == 9028   # a resend: skipped
     hp.record(9130, [])                                 # the hub moves on through the drop: minute 9000 is saved
     late = [[t, {"cpu": 40}] for t in range(9030, 9130, 2)]

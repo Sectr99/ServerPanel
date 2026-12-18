@@ -11,6 +11,17 @@ Where things stand, to resume from. Update this file at the end of a session. De
 
 Panel C was faulty and returned. IPs and MACs: comments in `ota.ini` (git-ignored). Flash any panel by IP: `pio run -e p4-ota -t upload --upload-port <ip>`. Location (radar ZIP) and settings are per panel.
 
+## New: PC network rates (hub 0.11.0) (2026-12-18)
+- `tools/pc_agent.py` sends `rx_bps`/`tx_bps` (bit/s, summed over Windows' physical adapters via the `Network Interface` counters; matched Windows' own reading during a 35 Mb/s download). The hub keeps them in the PC block and its history; the Desktop page has a Network card beside CPU and GPU, like the NAS page's. Only with the push agent (LHM poll mode leaves them empty).
+
+## Open: network slowdown on serverpanel-da1c (10.0.0.17) (2026-12-18)
+- Since 2026-12-17 09:45, serverpanel-da1c (only) has spells where every connection fails or crawls (hub, camera, Jellyfin: `HTTP -1` / `-11`; pings 200-900 ms, ~1.5 KB/s) despite -39 dBm; a fresh boot clears it. Dec 17: 378 failed hub polls vs 2-5 on the other panels. It crashed once (2026-12-18 13:48, task watchdog in loopTask) while serving a card download over the slow link: fixed in 745f1d8 (/sd downloads in non-blocking pieces).
+- Ruled out: the camera stream itself (the other panels streamed ~4.3 h on Dec 17 with no failures; da1c's spell began 5 min before its camera came on), the hub (direct Jellyfin calls failed too), internal RAM (lows ~180 KB like the others), the card (serverpanel-f834 has the same model and speed), signal (same router, 2.4 GHz, similar strength).
+- Suspect: this board's Wi-Fi side (the ESP32-C6 or its link to the P4).
+- Test running since 2026-12-18 14:21: the user swapped roles, serverpanel-f834 now opens to the Printer page and serverpanel-da1c to something else. Compare a day of logs (failed `hub: stats` / `camera` / `jellyfin` lines per panel per hour, from `GET /sd?path=/logs/<date>.log`): failures staying on da1c = the board; moving to f834 = the Printer page. Note the card log isn't written while a camera, radar or Spotify stream is open (`cardChores`), so a panel left on the Printer page logs nothing to the card until it leaves it.
+- Auto-recovery (main.cpp `linkCheck`, flashed to all panels 2026-12-18 14:29): after 2 min without a hub reply while Wi-Fi reads connected, the fetch task pings the router once a minute; under 4/5 replies or one over 300 ms means the panel's own link, so it logs the reason, flushes the log to the card and reboots (not in the first 30 min after boot). Prompt replies mean the hub is away: no reboot. Its log lines start `link:`. Not yet seen on a real degraded link.
+- Next idea: swap SD cards between da1c and f834.
+
 ## New: PC agent log, its own token, asleep state (2026-12-18; hub 0.10.0 written, firmware built, neither deployed yet)
 - The agent logs to `tools/pc_agent.log` (100 KB + one old file), including crashes and a sensor that starts failing.
 - Settings moved from `src/config.h` to the git-ignored `tools/pc_agent.toml` (template `pc_agent.example.toml`); its token is the hub's new `agent_token`, the only token `POST /api/v1/pc` takes once set, and good for nothing else.

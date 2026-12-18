@@ -182,9 +182,9 @@ struct Hist {
   void clear() { head = count = 0; }
 };
 bool Hist::peaks() const { return peak && (settings.graphMin > 60 || uiStatsGroup() == 5); }  // Claude's: 24 h or 7 d
-static Hist hPcCpu, hPcGpu, hPcCpuT, hPcGpuT, hPcRam, hNasCpu, hNasCpuT, hNasGpu, hNasGpuT, hNasRam, hRx, hTx, hPrNoz, hPrBed,
+static Hist hPcCpu, hPcGpu, hPcCpuT, hPcGpuT, hPcRam, hPcRx, hPcTx, hNasCpu, hNasCpuT, hNasGpu, hNasGpuT, hNasRam, hRx, hTx, hPrNoz, hPrBed,
     hClaude5, hClaudeWk;
-#define ALL_HIST &hPcCpu, &hPcGpu, &hPcCpuT, &hPcGpuT, &hPcRam, &hNasCpu, &hNasCpuT, &hNasGpu, &hNasGpuT, &hNasRam, &hRx, &hTx, \
+#define ALL_HIST &hPcCpu, &hPcGpu, &hPcCpuT, &hPcGpuT, &hPcRam, &hPcRx, &hPcTx, &hNasCpu, &hNasCpuT, &hNasGpu, &hNasGpuT, &hNasRam, &hRx, &hTx, \
                  &hPrNoz, &hPrBed, &hClaude5, &hClaudeWk
 
 // Per-disk (a = temp, b = used %) and per-container (a = CPU %, b = memory MB) history, keyed by name
@@ -201,10 +201,10 @@ static Named* named(Named* pool, int n, const char* name, bool create) {
 
 // The latest readings, for a detail view's "Now" (uiDraw, each frame).
 static void setLive(const Data& d, const Status& s) {
-  const float pcV[] = {d.pcCpu, d.pcGpu, d.pcCpuT, d.pcGpuT, d.pcRam}, nasV[] = {d.nasCpu, d.nasCpuT, d.nasGpu, d.nasGpuT, d.nasRam, d.nasRx, d.nasTx};
-  Hist* pcH[] = {&hPcCpu, &hPcGpu, &hPcCpuT, &hPcGpuT, &hPcRam};
+  const float pcV[] = {d.pcCpu, d.pcGpu, d.pcCpuT, d.pcGpuT, d.pcRam, d.pcRx, d.pcTx}, nasV[] = {d.nasCpu, d.nasCpuT, d.nasGpu, d.nasGpuT, d.nasRam, d.nasRx, d.nasTx};
+  Hist* pcH[] = {&hPcCpu, &hPcGpu, &hPcCpuT, &hPcGpuT, &hPcRam, &hPcRx, &hPcTx};
   Hist* nasH[] = {&hNasCpu, &hNasCpuT, &hNasGpu, &hNasGpuT, &hNasRam, &hRx, &hTx};
-  for (int i = 0; i < 5; i++) pcH[i]->live = s.pc ? pcV[i] : NAN;
+  for (int i = 0; i < 7; i++) pcH[i]->live = s.pc ? pcV[i] : NAN;
   for (int i = 0; i < 7; i++) nasH[i]->live = s.nas ? nasV[i] : NAN;
   hPrNoz.live = s.printer ? d.pr.noz : NAN; hPrBed.live = s.printer ? d.pr.bed : NAN;
   for (int i = 0; s.unraid && i < d.nDisks; i++)
@@ -778,12 +778,23 @@ static void barCard(int x, int y, int w, int h, const char* icon, uint32_t col, 
 }
 
 // ---------- pages ----------
+// Network rate as a hero value: "36" + "Mb/s".
+static Val rateVal(float bps, const char* caption, uint32_t col) {
+  Val r{{}, "", caption, col, 255};
+  char buf[16];
+  fmtRate(buf, sizeof buf, bps);
+  char* sp = strchr(buf, ' ');
+  if (sp) { *sp = 0; r.unit = bps >= 1e9f ? "Gb/s" : bps >= 1e6f ? "Mb/s" : "kb/s"; }
+  snprintf(r.num, sizeof r.num, "%s", buf);
+  return r;
+}
+
 static void drawPcPage(const Data& d, bool on) {
   float cpu = on ? d.pcCpu : NAN, cpuT = on ? d.pcCpuT : NAN, gpu = on ? d.pcGpu : NAN,
         gpuT = on ? d.pcGpuT : NAN, ram = on ? d.pcRam : NAN;
   char note[24];
   windowText(note, sizeof note, "last %s");
-  const int cw = (BODY_W - GAP) / 2, ch = 384;
+  const int cw = (BODY_W - 2 * GAP) / 3, ch = 384;
   heroCard(M, TOP, cw, ch, ICON_DEVELOPER_BOARD_FILL, C_CYAN, "CPU", note,
            val(cpu, "%", "LOAD", sev(cpu, 80, 95, C_GREEN), G_PC_CPU),
            val(cpuT, DEGC, "TEMPERATURE", sev(cpuT, 75, 90, C_GREEN), G_PC_CPUT),
@@ -792,6 +803,10 @@ static void drawPcPage(const Data& d, bool on) {
            val(gpu, "%", "LOAD", C_GREEN, G_PC_GPU),  // a busy GPU is normal, not an alert
            val(gpuT, DEGC, "TEMPERATURE", sev(gpuT, 75, 85, C_GREEN), G_PC_GPUT),
            {&hPcGpu, C_PINK, 0, 100, true, false}, {&hPcGpuT, C_ORCHID, 20, 100, true, false});
+  // As on the NAS page: each lane scaled to its own peak, on a square-root axis (tools/pc_agent.py sends the rates).
+  heroCard(M + 2 * (cw + GAP), TOP, cw, ch, ICON_SWAP_VERT_FILL, C_CYAN, "Network", note,
+           rateVal(on ? d.pcRx : NAN, "DOWN", C_CYAN), rateVal(on ? d.pcTx : NAN, "UP", C_PINK),
+           {&hPcRx, C_CYAN, 0, fmaxf(hPcRx.max(), 1e6f), false, true}, {&hPcTx, C_PINK, 0, fmaxf(hPcTx.max(), 1e6f), false, true});
   barCard(M, TOP + ch + 12, BODY_W, STATS_BOTTOM - (TOP + ch + 12), ICON_MEMORY_ALT_FILL, C_VIOLET, "Memory", ram, 85, 95,
           G_PC_RAM);
 }
@@ -878,17 +893,6 @@ static void drawClaudePage(const Data& d) {
 
 static float arrayPct(const Data& d, bool unraidOn) {
   return unraidOn && d.arraySizeKB > 0 ? 100 * (1 - d.arrayFreeKB / d.arraySizeKB) : NAN;
-}
-
-// Network rate as a hero value: "36" + "Mb/s".
-static Val rateVal(float bps, const char* caption, uint32_t col) {
-  Val r{{}, "", caption, col, 255};
-  char buf[16];
-  fmtRate(buf, sizeof buf, bps);
-  char* sp = strchr(buf, ' ');
-  if (sp) { *sp = 0; r.unit = bps >= 1e9f ? "Gb/s" : bps >= 1e6f ? "Mb/s" : "kb/s"; }
-  snprintf(r.num, sizeof r.num, "%s", buf);
-  return r;
 }
 
 // Like the desktop page with a third card for the network, and the array beside memory.
@@ -2155,7 +2159,8 @@ const char* uiStatsWindow() {
 }
 static Hist* fedHist(int group, const char* key) {
   struct E { const char* k; Hist* h; };
-  static const E pc[] = {{"cpu", &hPcCpu}, {"cpu_t", &hPcCpuT}, {"gpu", &hPcGpu}, {"gpu_t", &hPcGpuT}, {"ram", &hPcRam}};
+  static const E pc[] = {{"cpu", &hPcCpu}, {"cpu_t", &hPcCpuT}, {"gpu", &hPcGpu}, {"gpu_t", &hPcGpuT}, {"ram", &hPcRam},
+                         {"rx_bps", &hPcRx}, {"tx_bps", &hPcTx}};
   static const E nas[] = {{"cpu", &hNasCpu}, {"cpu_t", &hNasCpuT}, {"gpu", &hNasGpu}, {"gpu_t", &hNasGpuT},
                           {"ram", &hNasRam}, {"rx_bps", &hRx}, {"tx_bps", &hTx}};
   if (group == 0) { for (const E& e : pc) if (!strcmp(e.k, key)) return e.h; return nullptr; }

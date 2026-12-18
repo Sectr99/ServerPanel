@@ -161,7 +161,7 @@ The pause button. Body `{"seconds": 300}`; `0` resumes. The hub applies it to ev
 ### `POST /api/v1/pc`
 
 Hub 0.9.0, `push = true` under `[pc]`: `tools/pc_agent.py` on the PC sends its readings every 2 s, so the PC opens no
-port. Body `{"samples": [[time, {"cpu": 12.9, "cpu_t": 46.0, "gpu": 2.5, "gpu_t": 48.0, "ram": 39.5}], ...]}`, oldest
+port. Body `{"samples": [[time, {"cpu": 12.9, "cpu_t": 46.0, "gpu": 2.5, "gpu_t": 48.0, "ram": 39.5, "rx_bps": 31256.5, "tx_bps": 57962.4}], ...]}`, oldest
 first, time in the PC's clock; reply `{"last": time}`, the newest sample taken. The agent keeps up to an hour of samples
 until they are acknowledged, so after a network drop the backlog arrives in pieces of 300 and goes into the graph history
 at its own times (the minutes already saved are worked out again). Samples at or before `last` are skipped (resends),
@@ -206,7 +206,7 @@ series to the reply as `"hist"`: `{"group", "end", "slot_s", "n", "full", "serie
 `[t, t + slot)`, `null` = no reading. `max` is the slot's highest reading: the long windows draw it as a band over the
 average, so spikes don't vanish. With `since` = the `end` a panel already has, only the newer slots come (`full`:
 false); a `since` that doesn't line up, or is more than a window old, gets the whole window. Keys: `cpu`, `cpu_t`,
-`gpu`, `gpu_t`, `ram` (and `rx_bps`, `tx_bps` for the NAS); `<disk>/temp`, `<disk>/pct`; `<container>/cpu`,
+`gpu`, `gpu_t`, `ram`, `rx_bps`, `tx_bps` (the PC's network only with the push agent); `<disk>/temp`, `<disk>/pct`; `<container>/cpu`,
 `<container>/mem_mb`; the printer's `noz`, `bed`. Full windows run 20-75 KB (Docker the largest); an update is a few KB.
 
 The hub records every series every 2 s (`StatsHistory`): the last hour in memory for the 15 min to 1 h windows (lost

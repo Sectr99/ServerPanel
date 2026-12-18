@@ -90,18 +90,20 @@ int main(int argc, char** argv) {
       uiHistFeed(group, key, avg, peak, HIST_N, true);
     };
     feed(0, "cpu", 12, 18, 55, 23);
+    feed(0, "rx_bps", 20e6f, 40e6f, 400e6f, 37);
+    feed(0, "tx_bps", 3e6f, 5e6f, 40e6f, 43);
     feed(1, "rx_bps", 30e6f, 60e6f, 600e6f, 31);
     feed(1, "tx_bps", 8e6f, 12e6f, 90e6f, 41);
     feed(5, "five_hour", 10, 40, 20, 29);
     feed(5, "seven_day", 12, 8, 2, 53);
   }
-  d.pcCpu = 31; d.pcCpuT = 61; d.pcGpu = 94; d.pcGpuT = 68; d.pcRam = 47;
+  d.pcCpu = 31; d.pcCpuT = 61; d.pcGpu = 94; d.pcGpuT = 68; d.pcRam = 47; d.pcRx = 48e6f; d.pcTx = 6.2e6f;
   d.nasCpu = 12; d.nasCpuT = 54; d.nasGpu = 38; d.nasGpuT = 51; d.nasRam = 15;
   if (sc == HOT) {  // every gauge kind past warn (amber) or crit (red)
     d.pcCpu = 88; d.pcCpuT = 92; d.pcGpu = 99; d.pcGpuT = 81; d.pcRam = 96;
     d.nasCpu = 97; d.nasCpuT = 84; d.nasGpu = 92; d.nasGpuT = 88; d.nasRam = 90;
   } else if (sc == IDLE) {
-    d.pcCpu = 3; d.pcCpuT = 36; d.pcGpu = 1; d.pcGpuT = 33; d.pcRam = 21;
+    d.pcCpu = 3; d.pcCpuT = 36; d.pcGpu = 1; d.pcGpuT = 33; d.pcRam = 21; d.pcRx = 0.1e6f; d.pcTx = 0.05e6f;
     d.nasCpu = 2; d.nasCpuT = 41; d.nasGpu = 0; d.nasGpuT = 34; d.nasRam = 14; d.nasRx = 0.2e6f; d.nasTx = 0.1e6f;
   }
   // Claude on Home: operational (hot: a major outage, the weekly limit nearly used; offline: no hub reading)

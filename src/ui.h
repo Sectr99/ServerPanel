@@ -97,7 +97,7 @@ int uiTakeNetPause();          // once after the pause button: seconds to pause 
 struct ClaudeUse { int8_t level = -1; float h5 = NAN, wk = NAN; int32_t h5In = -1, wkIn = -1, ageS = -1; char desc[48] = ""; };
 
 struct Data {
-  float pcCpu = NAN, pcCpuT = NAN, pcGpu = NAN, pcGpuT = NAN, pcRam = NAN;
+  float pcCpu = NAN, pcCpuT = NAN, pcGpu = NAN, pcGpuT = NAN, pcRam = NAN, pcRx = NAN, pcTx = NAN;  // rx/tx in bit/s
   char pcAway[8] = "";  // the hub's pc.away: "asleep" / "off" when the PC's agent said so on its way out, else ""
   float nasCpu = NAN, nasCpuT = NAN, nasGpu = NAN, nasGpuT = NAN, nasRam = NAN, nasRx = NAN, nasTx = NAN;  // rx/tx in bit/s
   Disk disks[MAX_DISKS]; int nDisks = 0;

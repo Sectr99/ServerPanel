@@ -12,6 +12,7 @@
 #include <SD_MMC.h>
 #include <WebServer.h>
 #include <lwip/sockets.h>  // send(MSG_DONTWAIT) for the /sd download
+#include <ping/ping_sock.h>  // linkCheck: is it this panel's link or the hub?
 #include <algorithm>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_mipi_dsi.h>
@@ -89,6 +90,8 @@ static void takeHistory(JsonObjectConst h, const char* win) {
   feedReady = true;
 }
 
+static uint32_t hubOkAt = 0;  // millis() of the last good stats reply (linkCheck)
+
 static void fetchStats(Data& d) {
   if (!*HUB_URL) return;
   static int lastGroup = -1;
@@ -126,6 +129,7 @@ static void fetchStats(Data& d) {
        : logOut.printf("hub: stats -> HTTP %d (stack free %u)\n", code, unsigned(uxTaskGetStackHighWaterMark(nullptr)));
   wasOk = ok;
   if (!ok) return;
+  hubOkAt = millis();
   if (hist && doc["hist"]["end"].is<double>()) {
     takeHistory(doc["hist"], win);
     since = doc["hist"]["end"].as<double>();
@@ -164,7 +168,7 @@ static void fetchStats(Data& d) {
   strlcpy(d.pcAway, pc["away"] | "", sizeof d.pcAway);
   if (pc["up"]) {
     d.pcCpu = num(pc["cpu"]); d.pcCpuT = num(pc["cpu_t"]); d.pcGpu = num(pc["gpu"]); d.pcGpuT = num(pc["gpu_t"]);
-    d.pcRam = num(pc["ram"]);
+    d.pcRam = num(pc["ram"]); d.pcRx = num(pc["rx_bps"]); d.pcTx = num(pc["tx_bps"]);
     d.pcOk = now;
   }
   if (nas["up"]) {
@@ -201,6 +205,62 @@ static void fetchStats(Data& d) {
   }
 }
 
+// Five pings to the router: false if the ping couldn't run (then nothing is known).
+static bool pingRouter(int& got, uint32_t& worst) {
+  struct R { int got = 0; uint32_t worst = 0; SemaphoreHandle_t done = xSemaphoreCreateBinary(); } r;
+  if (!r.done) return false;
+  esp_ping_config_t cfg = ESP_PING_DEFAULT_CONFIG();
+  cfg.target_addr.type = IPADDR_TYPE_V4;
+  cfg.target_addr.u_addr.ip4.addr = uint32_t(WiFi.gatewayIP());
+  cfg.count = 5;
+  cfg.interval_ms = 200;
+  cfg.timeout_ms = 1000;
+  esp_ping_callbacks_t cbs = {};
+  cbs.cb_args = &r;
+  cbs.on_ping_success = [](esp_ping_handle_t h, void* a) {
+    uint32_t ms = 0;
+    esp_ping_get_profile(h, ESP_PING_PROF_TIMEGAP, &ms, sizeof ms);
+    R& r = *(R*)a;
+    r.got++;
+    r.worst = std::max(r.worst, ms);
+  };
+  cbs.on_ping_end = [](esp_ping_handle_t, void* a) { xSemaphoreGive(((R*)a)->done); };
+  esp_ping_handle_t h;
+  const bool ran = esp_ping_new_session(&cfg, &cbs, &h) == ESP_OK;
+  if (ran) {
+    esp_ping_start(h);
+    xSemaphoreTake(r.done, pdMS_TO_TICKS(10000));
+    esp_ping_stop(h);
+    esp_ping_delete_session(h);
+  }
+  vSemaphoreDelete(r.done);
+  got = r.got;
+  worst = r.worst;
+  return ran;
+}
+
+// Wi-Fi reads connected, but the link has gone bad: serverpanel-da1c on 2026-12-17/18 had hours where every connection
+// failed or crawled (pings 200-900 ms, ~1.5 KB/s) until a reboot, which also resets the ESP32-C6. After 2 min without
+// a hub reply, ping the router once a minute: lost or slow replies mean this panel's link, so reboot; prompt replies
+// mean the hub is away (a container update), so wait. No reboot in the first 30 min after boot, so a fault a reboot
+// doesn't fix costs at most two an hour.
+static void linkCheck() {
+  static uint32_t checkedAt = 0;
+  const uint32_t t = millis();
+  if (!*HUB_URL || t - hubOkAt < 120000 || t - checkedAt < 60000) return;
+  checkedAt = t;
+  int got;
+  uint32_t worst;
+  if (!pingRouter(got, worst)) return;
+  const bool bad = got < 4 || worst >= 300;
+  logOut.printf("link: no hub reply for %lu s; router %d/5 pings, slowest %lu ms: %s\n", (t - hubOkAt) / 1000, got,
+                (unsigned long)worst, !bad ? "the link is fine" : t < 1800000 ? "bad, but up under 30 min" : "bad, rebooting");
+  if (bad && t >= 1800000) {
+    sdLogFlush();  // the reason, on the card (the PSRAM log doesn't survive the reboot)
+    ESP.restart();
+  }
+}
+
 static void fetchTask(void*) {
   // Not on the stack: Data is ~10 KB, and on this 12 KB stack it left too little for an HTTP error's log line (all
   // three panels crashed when the hub restarted). PSRAM, since internal RAM is the scarce kind.
@@ -215,6 +275,7 @@ static void fetchTask(void*) {
       portENTER_CRITICAL(&mux); d = shared; portEXIT_CRITICAL(&mux);
       fetchStats(d);
       portENTER_CRITICAL(&mux); shared = d; portEXIT_CRITICAL(&mux);
+      linkCheck();
     }
     fetchGen++;  // also without Wi-Fi, so the header's "Wi-Fi connecting..." shows promptly
     // Once NTP has synced, poll on even wall-clock seconds so side-by-side panels show the same sample.
