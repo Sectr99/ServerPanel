@@ -60,17 +60,20 @@ C++ on the Arduino framework (on ESP-IDF), built with PlatformIO. Drawing uses [
 | `hub/` | The hub: a Docker container (Python, standard library) for the router and Pi-holes; see `docs/HUB.md` |
 | `tools/preview.cpp` | Renders every screen to PNG on a PC with SDL2, the quick way to check a UI change without flashing |
 | `tools/panels.py` | Finds the panels over mDNS and flashes them over Wi-Fi |
+| `tools/pc_agent.py` | Pushes the PC's CPU/GPU load and temperatures and RAM use to the hub (Windows, standard library) |
 
 Each network client runs in its own FreeRTOS task, and the display redraws once a second from a copy of the shared data. The screen is double-buffered, so frames swap without tearing.
 
 Data sources:
-- PC: [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)'s web server
+- PC: `tools/pc_agent.py`, which pushes to the hub (or [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)'s web server)
 - NAS: [Glances](https://github.com/nicolargo/glances) for CPU, GPU, network and containers; the Unraid API for the array and disks
 - Printer: Bambu's LAN MQTT (TLS) and camera stream, through the hub
 - Weather: NOAA MRMS radar, api.weather.gov, Esri map tiles
 - Spotify Web API
 - Jellyfin's API
 - Through the hub: Pi-hole 6's API and a Netgear router's SOAP interface (HTTPS)
+
+Third-party software: the PC agent reads the CPU temperature through [PawnIO](https://github.com/namazso/PawnIO) (Copyright (C) namazso; driver GPL-2.0 with a special exception, user-mode library PawnIOLib LGPL-2.1) and its IntelMSR module from [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) (LGPL-2.1). Neither is included in this repository: install PawnIO from [pawnio.eu](https://pawnio.eu), and get the module as described in [docs/SETUP.md](docs/SETUP.md).
 
 ## Problems solved along the way
 

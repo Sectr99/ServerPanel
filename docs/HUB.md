@@ -158,10 +158,20 @@ The Devices tab, polled every 30 s while it shows. Most DNS queries first, as no
 The pause button. Body `{"seconds": 300}`; `0` resumes. The hub applies it to every Pi-hole and answers with the new
 `blocking` / `paused_s`.
 
+### `POST /api/v1/pc`
+
+Hub 0.9.0, `push = true` under `[pc]`: `tools/pc_agent.py` on the PC sends its readings every 2 s, so the PC opens no
+port. Body `{"samples": [[time, {"cpu": 12.9, "cpu_t": 46.0, "gpu": 2.5, "gpu_t": 48.0, "ram": 39.5}], ...]}`, oldest
+first, time in the PC's clock; reply `{"last": time}`, the newest sample taken. The agent keeps up to an hour of samples
+until they are acknowledged, so after a network drop the backlog arrives in pieces of 300 and goes into the graph history
+at its own times (the minutes already saved are worked out again). Samples at or before `last` are skipped (resends),
+times are capped at the hub's clock, and samples over an hour old are acknowledged but dropped. `pc.up` goes false 10 s
+after the newest sample.
+
 ### `GET /api/v1/stats`
 
 Step 2 (hub 0.2.0): every Server Stats reading in one reply, polled by each panel every 2 s. The hub polls
-LibreHardwareMonitor (`[pc]`: five sensor IDs, every 2 s), Glances (`[nas]`: quicklook and the network counters every
+LibreHardwareMonitor (`[pc]`: five sensor IDs, every 2 s; since hub 0.9.0 the PC can push instead, see `POST /api/v1/pc`), Glances (`[nas]`: quicklook and the network counters every
 2 s, sensors and GPU every 6 s, containers every 10 s) and the Unraid API (`unraid_key`, every 30 s), like the panels
 did. `up` is false when that source's last poll failed or is too old (10 s; 70 s Unraid; 30 s Docker); the values are
 the last ones it got. `null` = unknown (a spun-down disk's temperature, no GPU).

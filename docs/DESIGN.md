@@ -49,7 +49,7 @@ Display | Night | a page per app (the tab it opens on, its options, its sources)
 ## Data sources
 | Source | Protocol | Cadence | Task | Notes |
 |---|---|---|---|---|
-| Server stats (the hub: PC, NAS, Unraid, Docker) | hub `GET /api/v1/stats`, plain HTTP, Bearer token, keep-alive | 2 s | fetch (core 0, prio 1) | the hub polls LibreHardwareMonitor (5 sensors, 2 s), Glances (quicklook + network 2 s, sensors + GPU 6 s, containers 10 s) and the Unraid API (30 s); a source marked not `up` leaves the panel's last values, which its age checks blank |
+| Server stats (the hub: PC, NAS, Unraid, Docker) | hub `GET /api/v1/stats`, plain HTTP, Bearer token, keep-alive | 2 s | fetch (core 0, prio 1) | the PC pushes 5 readings every 2 s (`tools/pc_agent.py`, late ones after a drop backfilled; or the hub polls LibreHardwareMonitor), Glances (quicklook + network 2 s, sensors + GPU 6 s, containers 10 s) and the Unraid API (30 s); a source marked not `up` leaves the panel's last values, which its age checks blank |
 | Printer P1S | the hub (`/api/v1/stats`, `printer`; the hub keeps one MQTT connection) | 2 s with the stats | fetch (prio 1) | |
 | Printer camera | the hub (`/api/v1/printer/camera`, long poll; the hub keeps the printer's TLS 6000 stream, which allows only two clients) | ~1 fps 1280x720 | printer-cam (idle prio) | only while printer page/full camera shows; decoded at 1/2 on core 0 |
 | Radar map | Esri World Dark Gray tiles (Base jpg + Reference png), HTTPS | once per place+zoom, kept | radar (idle prio) | CARTO now needs an API key (watermark) |

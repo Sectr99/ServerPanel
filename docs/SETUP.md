@@ -4,7 +4,24 @@ Homelab dashboard for the Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (7" 1024×600 to
 
 Besides the server stats, the panel can be a weather radar, a Spotify controller, a Jellyfin now-playing screen, a Pi-hole and router monitor, or a launcher that opens any of them. The **Function** setting picks what each panel shows at start-up and on waking.
 
-## 1. Desktop (Windows): LibreHardwareMonitor
+## 1. Desktop (Windows): the PC agent
+`tools/pc_agent.py` (standard library Python) sends the PC's CPU and GPU load and temperature and RAM use to the hub every 2 s. Nothing listens on the PC, and readings taken while the network is down are sent when it's back (up to an hour), so the graphs have no gap. It reads the hub's address and token from `src/config.h`.
+1. The CPU temperature needs the [PawnIO](https://pawnio.eu) driver (LibreHardwareMonitor installs it) and PawnIO's signed `IntelMSR.bin` module in `tools/` (git-ignored). Copy it out of LibreHardwareMonitor's library (PowerShell, adjust the path):
+   ```powershell
+   $a=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes('C:\tools\LibreHardwareMonitor\LibreHardwareMonitorLib.dll')); $s=$a.GetManifestResourceStream('LibreHardwareMonitor.Resources.PawnIo.IntelMSR.bin'); $f=[IO.File]::Create('tools\IntelMSR.bin'); $s.CopyTo($f); $f.Close()
+   ```
+   or take it from a [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules/releases) release (LGPL-2.1, Copyright (C) namazso; it's PawnIO's own signed build either way). Don't commit or redistribute it with this repo: get it from those sources. AMD CPUs aren't supported yet (`cpu_t` stays empty).
+2. Check it in an admin PowerShell: `python tools/pc_agent.py --once` prints the five readings.
+3. Start it at boot as SYSTEM (admin PowerShell, from the repo folder):
+   ```powershell
+   $a = New-ScheduledTaskAction -Execute (Get-Command python).Source -Argument "-I `"$PWD\tools\pc_agent.py`""
+   $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+   Register-ScheduledTask ServerPanelAgent -Action $a -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $s -User SYSTEM -RunLevel Highest
+   Start-ScheduledTask ServerPanelAgent
+   ```
+4. Set `push = true` under `[pc]` in the hub's `hub.toml` (hub 0.9.0 or later) and restart the hub. The sensor IDs aren't used then.
+
+### Or: LibreHardwareMonitor's web server (the hub polls the PC)
 1. Install LibreHardwareMonitor and run it as admin.
 2. Options → **Run on Windows startup**, **Start minimized**, **Minimize to tray**.
 3. Options → **Remote Web Server** → **Run** (port 8085). Check it's still ticked after a reboot.

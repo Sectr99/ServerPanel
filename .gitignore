@@ -27,3 +27,6 @@ __pycache__/
 # The hub's settings (credentials) and history, if run from the repo: the template is hub/hub.example.toml
 /hub/hub.toml
 /hub/hub.db*
+
+# PawnIO's signed IntelMSR module for tools/pc_agent.py (docs/SETUP.md: copied from LibreHardwareMonitor or PawnIO.Modules)
+/tools/IntelMSR.bin

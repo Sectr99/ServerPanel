@@ -6,7 +6,8 @@
 #define WIFI_PASS ""
 #define TZ_INFO   "CST6CDT,M3.2.0,M11.1.0"  // US Central, POSIX TZ string
 
-// --- Server Stats: the hub (HUB_URL below) polls the PC (LibreHardwareMonitor) and the NAS (Glances, the Unraid
+// --- Server Stats: the hub (HUB_URL below) takes the PC's readings (tools/pc_agent.py, which also reads HUB_URL and
+// HUB_TOKEN from this file; or LibreHardwareMonitor) and polls the NAS (Glances, the Unraid
 // API); their addresses, sensor IDs and the Unraid API key go in its hub.toml (docs/HUB.md). Names shown on the pages:
 #define PC_NAME "WINTERMUTE"
 #define PC_SUB  "i7-9700K / RTX 3090"

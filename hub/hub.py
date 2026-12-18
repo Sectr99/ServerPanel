@@ -11,7 +11,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 STARTED = time.time()
 STEP = 5          # s between router traffic readings (lined up with the clock)
 RATE_WINDOW = 15  # s: speeds are taken over at least this (the meter moves in whole MB above 10 GB)
@@ -413,6 +413,41 @@ class PC(Poller):
                 self.v[k] = None  # a wrong sensor ID only blanks that reading
 
 
+class PCPush(Source):
+    """The PC's readings as tools/pc_agent.py pushes them (POST /api/v1/pc, [pc] push = true): no port open on the PC.
+    The agent keeps what it couldn't send through a network drop and sends it late, oldest first, so those readings go
+    into the history at their own times (StatsHistory.add) and the graphs have no gap."""
+    KEYS = PC.KEYS
+
+    def __init__(self):
+        super().__init__("pc")
+        self.v, self.last, self.lock = dict.fromkeys(self.KEYS), 0.0, threading.Lock()
+        self.error = "Waiting for tools/pc_agent.py"
+
+    def run(self):
+        while True:
+            time.sleep(5)
+            if self.ok_at and time.time() - self.ok_at > 10:
+                self.bad("No readings from tools/pc_agent.py")
+
+    def post(self, body, now):
+        """A push's new readings, [(time, {key: value})]. The agent resends whatever wasn't acknowledged (self.last, in
+        its own clock): older ones are skipped. Times are capped at the hub's clock and kept rising, since the history
+        needs them in order; readings over an hour old (its in-memory span) are dropped but still acknowledged."""
+        out, last = [], self.last
+        for t, vals in sorted(((float(s[0]), s[1]) for s in body["samples"]), key=lambda s: s[0]):
+            if t <= last:
+                continue
+            last, at = t, min(t, now)
+            if at >= now - 3600 and (not out or at > out[-1][0]):
+                out.append((at, {k: num(vals.get(k)) for k in self.KEYS}))
+        self.last = last  # only once the whole body read right
+        if out and now - out[-1][0] < 10:
+            self.v = out[-1][1]
+            self.good()
+        return out
+
+
 class NAS(Poller):
     """Glances: load and memory every 2 s, the network rate from its byte counters, temperatures and the GPU every 6 s."""
     down = "No answer from Glances"
@@ -743,7 +778,7 @@ class StatsHistory:
 
     def readings(self):
         h, out = self.hub, []
-        if h.pc and h.pc.up(10):
+        if isinstance(h.pc, PC) and h.pc.up(10):  # pushed readings go in with their own times: add()
             out += [("pc", k, v) for k, v in h.pc.v.items()]
         if h.nas and h.nas.up(10):
             out += [("nas", k, v) for k, v in h.nas.v.items()]
@@ -759,19 +794,53 @@ class StatsHistory:
                     out += [("docker", c["name"] + "/cpu", c["cpu"]), ("docker", c["name"] + "/mem_mb", c["mem_mb"])]
         return [x for x in out if x[2] is not None]
 
+    def roll(self, m):
+        """Start minute m if it's a later one: the minute ending goes to SQLite as its average and peak. Holds self.lock."""
+        if self.minute is not None and m <= self.minute:
+            return
+        if self.acc:
+            rows = [(self.minute, g, k, s / n, mx) for (g, k), (s, n, mx) in self.acc.items()]
+            with self.store.lock, self.store.db:
+                self.store.db.executemany("INSERT OR REPLACE INTO stats_min VALUES (?, ?, ?, ?, ?)", rows)
+        self.acc, self.minute = {}, m
+
+    def put(self, g, k, t, v):
+        self.raw.setdefault((g, k), deque(maxlen=1800)).append((t, v))
+        a = self.acc.setdefault((g, k), [0.0, 0, v])
+        a[0], a[1], a[2] = a[0] + v, a[1] + 1, max(a[2], v)
+
     def record(self, t, readings):
-        m = int(t // 60) * 60
         with self.lock:
-            if self.minute is not None and m != self.minute and self.acc:  # a minute ended: its average and peak
-                rows = [(self.minute, g, k, s / n, mx) for (g, k), (s, n, mx) in self.acc.items()]
-                with self.store.lock, self.store.db:
-                    self.store.db.executemany("INSERT OR REPLACE INTO stats_min VALUES (?, ?, ?, ?, ?)", rows)
-                self.acc = {}
-            self.minute = m
+            self.roll(int(t // 60) * 60)
             for g, k, v in readings:
-                self.raw.setdefault((g, k), deque(maxlen=1800)).append((t, v))
-                a = self.acc.setdefault((g, k), [0.0, 0, v])
-                a[0], a[1], a[2] = a[0] + v, a[1] + 1, max(a[2], v)
+                self.put(g, k, t, v)
+
+    def add(self, group, samples):
+        """Readings pushed with their own times, [(time, {key: value})], rising and after the group's last ones (the
+        pusher's job). Late ones from a network drop fill its gap: in memory, and the minutes already saved to SQLite
+        are worked out again from memory (which may hold part of a minute from before the drop)."""
+        past = set()
+        with self.lock:
+            for t, vals in samples:
+                m = int(t // 60) * 60
+                self.roll(m)
+                for k, v in vals.items():
+                    if v is None:
+                        continue
+                    if m == self.minute:
+                        self.put(group, k, t, v)
+                    else:
+                        self.raw.setdefault((group, k), deque(maxlen=1800)).append((t, v))
+                        past.add(m)
+            rows = []
+            for m in past:
+                for (g, k), d in self.raw.items():
+                    pts = [v for t, v in d if m <= t < m + 60] if g == group else None
+                    if pts:
+                        rows.append((m, g, k, sum(pts) / len(pts), max(pts)))
+        if rows:
+            with self.store.lock, self.store.db:
+                self.store.db.executemany("INSERT OR REPLACE INTO stats_min VALUES (?, ?, ?, ?, ?)", rows)
 
     def run(self):
         n = 0
@@ -894,7 +963,7 @@ class Hub:
         for p in self.pis:
             log(f"{p.name}: {p.url}")
         pc, nas = cfg.get("pc", {}), cfg.get("nas", {})
-        self.pc = PC(pc) if pc.get("url") else None
+        self.pc = PCPush() if pc.get("push") else PC(pc) if pc.get("url") else None
         self.nas = NAS(nas) if nas.get("glances") else None
         self.docker = Docker(nas) if nas.get("glances") else None
         self.unraid = Unraid(nas) if nas.get("unraid") and nas.get("unraid_key") else None
@@ -1124,6 +1193,16 @@ def handler(hub, token):
                 except (ValueError, AttributeError):
                     return self.reply(400, {"error": "body: Claude Code's rate_limits object"})
                 return self.reply(200, hub.claude.json(time.time()))
+            if self.path == "/api/v1/pc":  # from tools/pc_agent.py: the PC's readings, late ones after a drop included
+                if not isinstance(hub.pc, PCPush):
+                    return self.reply(404, {"error": "set push = true under [pc] in hub.toml"})
+                try:
+                    body = json.loads(self.body() or b"{}")
+                    with hub.pc.lock:  # in order: add() needs rising times
+                        hub.history.add("pc", hub.pc.post(body, time.time()))
+                except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+                    return self.reply(400, {"error": "body: {\"samples\": [[time, {key: value}], ...]}"})
+                return self.reply(200, {"last": hub.pc.last})
             if self.path != "/api/v1/network/pihole/blocking":
                 return self.reply(404, {"error": "not found"})
             try:
@@ -1229,6 +1308,27 @@ def selftest():
     a.sendall(b"\x30" + bytes([len(body) & 127 | 128, len(body) >> 7]) + body)
     assert Printer.packet(b) == (0x30, body)
     a.close(); b.close()
+    # the PC agent's pushes: resent readings skipped, a drop's late batch fills its gap in memory and in saved minutes
+    p, s2 = PCPush(), Store(":memory:")
+    hp = Hub({}, s2).history
+    for t in range(9000, 9030, 2):                      # live pushes for half a minute, then the network drops
+        hp.add("pc", p.post({"samples": [[t, {"cpu": 20, "junk": 1}]]}, t + 0.3))
+    assert p.last == 9028 and p.v["cpu"] == 20 and "junk" not in p.v and p.up(10)
+    assert p.post({"samples": [[9028, {"cpu": 99}]]}, 9029) == [] and p.last == 9028   # a resend: skipped
+    hp.record(9130, [])                                 # the hub moves on through the drop: minute 9000 is saved
+    late = [[t, {"cpu": 40}] for t in range(9030, 9130, 2)]
+    hp.add("pc", p.post({"samples": late}, 9130.5))     # back: the buffered readings arrive at once
+    rows = dict(((ts, k), (a, mx)) for ts, _, k, a, mx in s2.q("SELECT * FROM stats_min WHERE grp = 'pc'"))
+    assert rows[(9000, "cpu")] == (30, 40), rows       # half live readings (20), half late ones (40)
+    assert rows[(9060, "cpu")] == (40, 40), rows
+    w = hp.window("pc", "15m", 0, 9130.6)["series"]["cpu"]["avg"]
+    assert w[-1] == 40 and w[-30] == 40 and None not in w[-50:], w[-50:]   # no gap in the short window either
+    try:
+        p.post({"samples": [[9200, {"cpu": 1}], [9202, "x"]]}, 9203)
+        assert False
+    except AttributeError:
+        assert p.last == 9128                           # a bad body acknowledges nothing
+    assert p.post({"samples": [[99999, {"cpu": 5}]]}, 9200)[0][0] == 9200   # a clock ahead: capped at the hub's
     c = Claude()  # plan usage: a window past its reset time reads 0, a window not posted stays unknown
     c.post({"five_hour": {"used_percentage": 42.25, "resets_at": 1000}, "seven_day": {"used_percentage": 18}})
     j = c.json(999)

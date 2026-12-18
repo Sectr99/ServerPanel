@@ -5,12 +5,15 @@ panel_token = ""   # at least 16 characters, e.g. from: python -c "import secret
                    # the same value goes in each panel's config.h as HUB_TOKEN
 port = 8787
 
-# Server Stats: the PC's LibreHardwareMonitor web server (Options > Remote Web Server). Empty url = off.
+# Server Stats: the PC. Either tools/pc_agent.py pushes its readings (push = true: nothing listens on the PC, and readings
+# taken through a network drop arrive late instead of leaving a gap; docs/SETUP.md), or the hub polls LibreHardwareMonitor's
+# web server (Options > Remote Web Server) at url with the sensor IDs below. Neither = off.
 [pc]
+# push = true
 url = "http://192.168.1.20:8085"
 # Sensor IDs from <url>/data.json ("SensorId" fields; docs/SETUP.md has a one-liner to list them). Empty = that reading off.
 cpu = "/intelcpu/0/load/0"           # CPU Total
-cpu_t = "/intelcpu/0/temperature/8"  # CPU Package
+cpu_t = "/intelcpu/0/temperature/8"  # check the name: on some CPUs this is a core, not "CPU Package"
 gpu = "/gpu-nvidia/0/load/7"         # D3D 3D, like Task Manager
 gpu_t = "/gpu-nvidia/0/temperature/0"
 ram = "/ram/load/0"
