@@ -11,6 +11,7 @@
 #include <Preferences.h>
 #include <SD_MMC.h>
 #include <WebServer.h>
+#include <lwip/sockets.h>  // send(MSG_DONTWAIT) for the /sd download
 #include <algorithm>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_mipi_dsi.h>
@@ -504,7 +505,26 @@ static void sdWebBegin() {
     const String path = sdWeb.hasArg("path") ? sdWeb.arg("path") : "/";
     File dir;
     if (!sdPathOk(path) || !(dir = SD_MMC.open(path))) { sdWeb.send(404, "text/plain", "no such file or folder\n"); return; }
-    if (!dir.isDirectory()) { sdWeb.streamFile(dir, "application/octet-stream"); return; }
+    if (!dir.isDirectory()) {
+      // Non-blocking sends, feeding loop()'s watchdog while the socket is full: streamFile (and NetworkClient::write,
+      // up to 10 s per call on a stalled link) blocked loop(), and over a slow link (2026-12-18: 1.5 KB/s) a 63 KB log
+      // held it past the 5 s watchdog and rebooted the panel. The screen still waits for the download; 15 s without
+      // progress ends it.
+      sdWeb.setContentLength(dir.size());
+      sdWeb.send(200, "application/octet-stream", "");
+      const int fd = sdWeb.client().fd();
+      uint32_t moved = millis();
+      for (size_t n; fd >= 0 && (n = dir.read(buf, 2048)) > 0;) {
+        for (size_t sent = 0; sent < n;) {
+          feedLoopWDT();
+          const int r = send(fd, buf + sent, n - sent, MSG_DONTWAIT);
+          if (r > 0) { sent += r; moved = millis(); continue; }
+          if ((r < 0 && errno != EAGAIN && errno != EWOULDBLOCK) || millis() - moved > 15000) return;
+          delay(5);  // the socket is full: let the link drain (and the idle task run)
+        }
+      }
+      return;
+    }
     String out;
     for (File f = dir.openNextFile(); f; f = dir.openNextFile())
       out += String(f.name()) + (f.isDirectory() ? "/" : "") + "\t" + f.size() + "\n";
