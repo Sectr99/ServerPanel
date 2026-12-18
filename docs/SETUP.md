@@ -14,9 +14,10 @@ Besides the server stats, the panel can be a weather radar, a Spotify controller
 2. Check it in an admin PowerShell: `python tools/pc_agent.py --once` prints the five readings.
 3. Start it at boot as SYSTEM (admin PowerShell, from the repo folder):
    ```powershell
-   $a = New-ScheduledTaskAction -Execute (Get-Command python).Source -Argument "-I `"$PWD\tools\pc_agent.py`""
+   $py = python -c "import sys; print(sys.executable)"   # the real python.exe: SYSTEM can't run the WindowsApps alias
+   $a = New-ScheduledTaskAction -Execute $py -Argument "-I `"$PWD\tools\pc_agent.py`""
    $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-   Register-ScheduledTask ServerPanelAgent -Action $a -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $s -User SYSTEM -RunLevel Highest
+   Register-ScheduledTask ServerPanelAgent -Action $a -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $s -User SYSTEM -RunLevel Highest -Force
    Start-ScheduledTask ServerPanelAgent
    ```
 4. Set `push = true` under `[pc]` in the hub's `hub.toml` (hub 0.9.0 or later) and restart the hub. The sensor IDs aren't used then.

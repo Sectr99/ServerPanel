@@ -14,7 +14,7 @@ is shipped here: install PawnIO from https://pawnio.eu.
 """
 import ctypes, http.client, json, re, sys, threading, time, urllib.parse
 from collections import deque
-from ctypes import byref, c_double, c_size_t, c_uint, c_uint32, c_ulonglong, c_void_p, c_wchar_p
+from ctypes import byref, c_double, c_size_t, c_uint32, c_ulonglong, c_void_p, c_wchar_p
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -79,16 +79,41 @@ class Gpu3D:
 
 
 class GpuTemp:
-    """NVIDIA's management library (installed with the driver)."""
+    """The GPU temperature Task Manager shows: the graphics kernel's adapter performance data (WDDM 2.4+, any vendor),
+    from the first adapter that reports it. NVIDIA's own library (nvml.dll) gives the same number but costs ~20 MB."""
+    class ADAPTER(ctypes.Structure):
+        _fields_ = [("h", c_uint32), ("luid", c_uint32 * 2), ("sources", c_uint32),
+                    ("precise", c_uint32)]
+
+    class ENUM(ctypes.Structure):
+        _fields_ = [("n", c_uint32), ("p", c_void_p)]
+
+    class QUERY(ctypes.Structure):
+        _fields_ = [("h", c_uint32), ("type", c_uint32), ("data", c_void_p), ("size", c_uint32)]
+
+    class PERF(ctypes.Structure):  # D3DKMT_ADAPTER_PERFDATA; Temperature in tenths of a degree
+        _fields_ = [("index", c_uint32)] + [(n, c_ulonglong) for n in ("memf", "maxmemf", "maxmemfoc", "membw", "pciebw")] + \
+                   [("fan", c_uint32), ("power", c_uint32), ("temp", c_ulonglong)]
+
     def __init__(self):
-        self.nv = ctypes.CDLL("nvml.dll")
-        self.h = c_void_p()
-        if self.nv.nvmlInit_v2() or self.nv.nvmlDeviceGetHandleByIndex_v2(0, byref(self.h)):
-            raise OSError("NVML found no GPU")
+        self.gdi = ctypes.WinDLL("gdi32")
+        e = self.ENUM()
+        self.gdi.D3DKMTEnumAdapters2(byref(e))
+        adapters = (self.ADAPTER * e.n)()
+        e.p = ctypes.cast(adapters, c_void_p)
+        if self.gdi.D3DKMTEnumAdapters2(byref(e)):
+            raise OSError("no graphics adapters")
+        self.h = next((a.h for a in adapters[:e.n] if self.query(a.h) is not None), None)
+        if self.h is None:
+            raise OSError("no adapter reports a temperature")
+
+    def query(self, h):
+        p = self.PERF()
+        q = self.QUERY(h, 62, ctypes.cast(byref(p), c_void_p), ctypes.sizeof(p))  # KMTQAITYPE_ADAPTERPERFDATA
+        return None if self.gdi.D3DKMTQueryAdapterInfo(byref(q)) or not p.temp else p.temp / 10
 
     def read(self):
-        t = c_uint()
-        return None if self.nv.nvmlDeviceGetTemperature(self.h, 0, byref(t)) else float(t.value)
+        return self.query(self.h)
 
 
 class CpuTemp:
