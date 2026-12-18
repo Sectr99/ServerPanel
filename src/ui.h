@@ -98,6 +98,7 @@ struct ClaudeUse { int8_t level = -1; float h5 = NAN, wk = NAN; int32_t h5In = -
 
 struct Data {
   float pcCpu = NAN, pcCpuT = NAN, pcGpu = NAN, pcGpuT = NAN, pcRam = NAN;
+  char pcAway[8] = "";  // the hub's pc.away: "asleep" / "off" when the PC's agent said so on its way out, else ""
   float nasCpu = NAN, nasCpuT = NAN, nasGpu = NAN, nasGpuT = NAN, nasRam = NAN, nasRx = NAN, nasTx = NAN;  // rx/tx in bit/s
   Disk disks[MAX_DISKS]; int nDisks = 0;
   double arraySizeKB = 0, arrayFreeKB = 0;

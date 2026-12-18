@@ -1,0 +1,3 @@
+# tools/pc_agent.py's settings: copy to pc_agent.toml (git-ignored) and fill in.
+hub = "http://192.168.1.99:8787"   # the hub's address (HUB_URL in src/config.h)
+token = ""                         # the hub's agent_token (hub.toml), or its panel_token if agent_token isn't set

@@ -160,6 +160,7 @@ static void fetchStats(Data& d) {
   d.claude.h5 = num(cl["five_hour"]); d.claude.wk = num(cl["seven_day"]);
   d.claude.h5In = cl["five_hour_reset_s"] | -1; d.claude.wkIn = cl["seven_day_reset_s"] | -1; d.claude.ageS = cl["age_s"] | -1;
   strlcpy(d.claude.desc, cl["desc"] | "", sizeof d.claude.desc);
+  strlcpy(d.pcAway, pc["away"] | "", sizeof d.pcAway);
   if (pc["up"]) {
     d.pcCpu = num(pc["cpu"]); d.pcCpuT = num(pc["cpu_t"]); d.pcGpu = num(pc["gpu"]); d.pcGpuT = num(pc["gpu_t"]);
     d.pcRam = num(pc["ram"]);

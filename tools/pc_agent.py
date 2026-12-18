@@ -3,8 +3,10 @@ LibreHardwareMonitor's web server. Nothing listens on the PC. Readings it can't 
 kept, up to an hour, and sent when the hub is back, so the graphs have no gap.
 
 Windows, standard library only. The CPU temperature needs admin and the PawnIO driver, with PawnIO's IntelMSR.bin module
-next to this file (docs/SETUP.md); without them it's left out. The hub's address and token come from src/config.h; the
-hub needs  push = true  under [pc] in hub.toml.
+next to this file (docs/SETUP.md); without them it's left out. The hub's address and the agent's token come from
+pc_agent.toml next to this file (template: pc_agent.example.toml); the hub needs  push = true  under [pc] in hub.toml.
+When Windows sleeps or shuts down, it tells the hub (the panels then show the PC asleep or off, not offline).
+It logs to pc_agent.log next to this file (100 KB, plus one older file).
   python tools/pc_agent.py          run (the scheduled task in docs/SETUP.md starts it at boot)
   python tools/pc_agent.py --once   print one set of readings and exit
 
@@ -12,17 +14,33 @@ Uses PawnIO (https://github.com/namazso/PawnIO, Copyright (C) namazso): its user
 called from the installed copy, and its IntelMSR module from https://github.com/namazso/PawnIO.Modules (LGPL-2.1). Neither
 is shipped here: install PawnIO from https://pawnio.eu.
 """
-import ctypes, http.client, json, re, sys, threading, time, urllib.parse
+import ctypes, http.client, json, logging, logging.handlers, sys, threading, time, tomllib, urllib.parse
 from collections import deque
 from ctypes import byref, c_double, c_size_t, c_uint32, c_ulonglong, c_void_p, c_wchar_p
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 k32 = ctypes.WinDLL("kernel32")
+LOG = logging.getLogger("pc_agent")
+KEEP = []  # ctypes callbacks Windows holds on to: they must outlive main()
 
 
 def log(*a):
-    print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
+    LOG.info(" ".join(str(x) for x in a))
+
+
+def log_setup(to_file):
+    fmt = logging.Formatter("%(asctime)s %(message)s", "%Y-%m-%d %H:%M:%S")
+    handlers = [logging.StreamHandler(sys.stdout)] if sys.stdout else []
+    if to_file:
+        handlers.append(logging.handlers.RotatingFileHandler(HERE / "pc_agent.log", maxBytes=100_000, backupCount=1,
+                                                             encoding="utf-8"))
+    for h in handlers:
+        h.setFormatter(fmt)
+        LOG.addHandler(h)
+    LOG.setLevel(logging.INFO)
+    sys.excepthook = lambda t, v, tb: LOG.error("crashed", exc_info=(t, v, tb))
+    threading.excepthook = lambda a: LOG.error(f"{a.thread.name} crashed", exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
 
 
 class Cpu:
@@ -151,26 +169,78 @@ def sensors():
     return out
 
 
+_failing = {}  # key -> the error last logged for it, so a sensor that keeps failing logs once
+
+
 def reading(fns):
     v = {}
     for k, f in fns.items():
         try:
             v[k] = f()
-        except OSError:
+            _failing.pop(k, None)
+        except Exception as e:  # one bad sensor reads null; the others and the pushing go on
             v[k] = None
+            if _failing.get(k) != repr(e):
+                _failing[k] = repr(e)
+                log(f"{k}: reading failed ({e!r})")
     return v
 
 
+def on_going(say):
+    """Call say("asleep") as Windows suspends and say("off") as it shuts down. Windows gives a suspending process about
+    2 s, and at shutdown the network may already be gone: best effort. A shutdown with Fast Startup hibernates instead,
+    so it counts as asleep."""
+    cb_t = ctypes.WINFUNCTYPE(c_uint32, c_void_p, c_uint32, c_void_p)
+
+    class SUBSCRIBE(ctypes.Structure):
+        _fields_ = [("callback", cb_t), ("context", c_void_p)]
+
+    def power(context, kind, setting):
+        if kind == 4:  # PBT_APMSUSPEND
+            say("asleep")
+        return 0
+    ctrl_t = ctypes.WINFUNCTYPE(ctypes.c_int, c_uint32)
+
+    def ctrl(event):
+        if event == 6:  # CTRL_SHUTDOWN_EVENT (a SYSTEM task gets it; an interactive run doesn't)
+            say("off")
+        return 0  # then the usual handling
+    sub, h = SUBSCRIBE(cb_t(power), None), c_void_p()
+    KEEP.extend([sub, ctrl_t(ctrl)])
+    if ctypes.WinDLL("powrprof").PowerRegisterSuspendResumeNotification(2, byref(sub), byref(h)):  # DEVICE_NOTIFY_CALLBACK
+        log("sleep: can't watch for it (the hub will show the PC offline instead of asleep)")
+    k32.SetConsoleCtrlHandler(KEEP[-1], True)
+
+
 def main():
+    once = "--once" in sys.argv
+    log_setup(not once)
     fns = sensors()
-    if "--once" in sys.argv:
+    if once:
         time.sleep(1)  # the loads are rates over this
         return print(json.dumps(reading(fns)))
-    cfg = (HERE.parent / "src" / "config.h").read_text(encoding="utf-8")
-    url, token = (re.search(rf'#define {k}\s+"([^"]*)"', cfg).group(1) for k in ("HUB_URL", "HUB_TOKEN"))
-    u = urllib.parse.urlsplit(url)
+    try:
+        cfg = tomllib.loads((HERE / "pc_agent.toml").read_text(encoding="utf-8"))
+        u, token = urllib.parse.urlsplit(cfg["hub"]), cfg["token"]
+    except (OSError, KeyError, tomllib.TOMLDecodeError) as e:
+        LOG.error(f"tools/pc_agent.toml: {e!r}: copy pc_agent.example.toml to it and fill it in")
+        sys.exit(1)
     head = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
     buf, lock, wake = deque(maxlen=1800), threading.Lock(), threading.Event()  # an hour of readings
+
+    def say(state):
+        """Tell the hub the PC is going away, with whatever it hasn't sent yet; on its own connection, quickly."""
+        with lock:
+            batch = list(buf)[:300]
+        c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=1.5)
+        try:
+            c.request("POST", "/api/v1/pc", json.dumps({"samples": batch, "state": state}), head)
+            log(f"told the hub: {state} (HTTP {c.getresponse().status})")
+        except (OSError, http.client.HTTPException) as e:
+            log(f"couldn't tell the hub {state}: {e}")
+        finally:
+            c.close()
+    on_going(say)
 
     def sample():  # on the clock's 2 s marks, whatever the sending is doing
         while True:

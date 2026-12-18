@@ -30,3 +30,5 @@ __pycache__/
 
 # PawnIO's signed IntelMSR module for tools/pc_agent.py (docs/SETUP.md: copied from LibreHardwareMonitor or PawnIO.Modules)
 /tools/IntelMSR.bin
+/tools/pc_agent.toml
+/tools/pc_agent.log*

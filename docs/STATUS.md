@@ -11,6 +11,12 @@ Where things stand, to resume from. Update this file at the end of a session. De
 
 Panel C was faulty and returned. IPs and MACs: comments in `ota.ini` (git-ignored). Flash any panel by IP: `pio run -e p4-ota -t upload --upload-port <ip>`. Location (radar ZIP) and settings are per panel.
 
+## New: PC agent log, its own token, asleep state (2026-12-18; hub 0.10.0 written, firmware built, neither deployed yet)
+- The agent logs to `tools/pc_agent.log` (100 KB + one old file), including crashes and a sensor that starts failing.
+- Settings moved from `src/config.h` to the git-ignored `tools/pc_agent.toml` (template `pc_agent.example.toml`); its token is the hub's new `agent_token`, the only token `POST /api/v1/pc` takes once set, and good for nothing else.
+- As Windows suspends (PowerRegisterSuspendResumeNotification) or shuts down (CTRL_SHUTDOWN_EVENT), the agent posts `"state": "asleep"/"off"`; the hub's `pc` gets `away` and the error "PC asleep"/"PC shut down" until a fresh reading; the firmware (`Data.pcAway`) shows "ASLEEP / 5 min ago" with a muted light on the PC page and its details instead of a red OFFLINE. Fast Startup shutdowns hibernate, so they read as asleep.
+- Tested: hub selftest; end to end with a test hub (agent token only on /pc, panel token refused there, asleep shown and cleared by the next reading, the agent's own suspend callback fired by hand). Not yet tested: a real sleep or shutdown, the firmware on a panel.
+
 ## New: PC agent replaces LibreHardwareMonitor's web server (2026-12-18; hub 0.9.0 written, not released yet)
 - `tools/pc_agent.py` (standard library, Windows) pushes cpu, cpu_t, gpu (D3D 3D via PDH, like Task Manager), gpu_t (the graphics kernel's adapter perf data, as Task Manager; NVML cost ~20 MB more) and ram to the hub's new `POST /api/v1/pc` every 2 s; the PC opens no port. It keeps up to an hour of unacknowledged readings and sends them after a drop; the hub (`PCPush`, `StatsHistory.add`) files them at their own times and rewrites the saved minutes, so graphs have no gap. Opt in with `push = true` under `[pc]`; the LibreHardwareMonitor poller stays for anyone without it.
 - CPU package temperature: PawnIO's `IntelMSR.bin` (copied from LibreHardwareMonitor 0.9.6's embedded resources into `tools/`, git-ignored) through the installed `PawnIOLib.dll`; needs admin, so the agent runs as a SYSTEM scheduled task (docs/SETUP.md). PawnIO attribution is in the README and the agent's docstring.

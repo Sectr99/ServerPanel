@@ -11,7 +11,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 STARTED = time.time()
 STEP = 5          # s between router traffic readings (lined up with the clock)
 RATE_WINDOW = 15  # s: speeds are taken over at least this (the meter moves in whole MB above 10 GB)
@@ -419,15 +419,18 @@ class PCPush(Source):
     into the history at their own times (StatsHistory.add) and the graphs have no gap."""
     KEYS = PC.KEYS
 
+    AWAY = {"asleep": "PC asleep", "off": "PC shut down"}
+
     def __init__(self):
         super().__init__("pc")
         self.v, self.last, self.lock = dict.fromkeys(self.KEYS), 0.0, threading.Lock()
+        self.away = ""  # "asleep" / "off": the agent said so on its way out; cleared by the next fresh reading
         self.error = "Waiting for tools/pc_agent.py"
 
     def run(self):
         while True:
             time.sleep(5)
-            if self.ok_at and time.time() - self.ok_at > 10:
+            if self.ok_at and time.time() - self.ok_at > 10 and not self.away:
                 self.bad("No readings from tools/pc_agent.py")
 
     def post(self, body, now):
@@ -441,10 +444,16 @@ class PCPush(Source):
             last, at = t, min(t, now)
             if at >= now - 3600 and (not out or at > out[-1][0]):
                 out.append((at, {k: num(vals.get(k)) for k in self.KEYS}))
+        state = body.get("state", "")
+        if state and state not in self.AWAY:
+            raise ValueError("state")
         self.last = last  # only once the whole body read right
         if out and now - out[-1][0] < 10:
-            self.v = out[-1][1]
+            self.v, self.away = out[-1][1], ""
             self.good()
+        if state:  # after the samples: they're from before it went
+            self.away = state
+            self.bad(self.AWAY[state])
         return out
 
 
@@ -1055,7 +1064,8 @@ class Hub:
         def part(s, max_age, **v):
             return {"up": bool(s and s.up(max_age)), "error": s.error if s else "Not set up", **(v if s and s.ok_at else {})}
         rnd = lambda d: {k: None if v is None else round(v, 2) for k, v in d.items()}
-        return {"pc": part(self.pc, 10, **rnd(self.pc.v) if self.pc else {}),
+        return {"pc": part(self.pc, 10, **rnd(self.pc.v) if self.pc else {}) |
+                      ({"away": self.pc.away} if getattr(self.pc, "away", "") else {}),
                 "nas": part(self.nas, 10, **rnd(self.nas.v) if self.nas else {}),
                 "unraid": part(self.unraid, 70, **({"disks": self.unraid.disks, "array_size_kb": self.unraid.size_kb,
                                                      "array_free_kb": self.unraid.free_kb} if self.unraid else {})),
@@ -1064,7 +1074,7 @@ class Hub:
                 "claude": part(self.claude, 180) | self.claude.json(time.time())}
 
 
-def handler(hub, token):
+def handler(hub, token, agent_token=""):
     class H(BaseHTTPRequestHandler):
         server_version = f"serverpanel-hub/{VERSION}"
         protocol_version = "HTTP/1.1"  # keep connections open: a new one every 2 s now and then failed on the panels
@@ -1104,6 +1114,18 @@ def handler(hub, token):
             extra = {"Retry_After": r.getheader("Retry-After")} if r.getheader("Retry-After") else {}
             self.raw(st, b, r.getheader("Content-Type"), **extra)
 
+        def pc_push(self):
+            """The PC's readings, late ones after a drop included, and its going-away state (asleep / off)."""
+            if not isinstance(hub.pc, PCPush):
+                return self.reply(404, {"error": "set push = true under [pc] in hub.toml"})
+            try:
+                body = json.loads(self.body() or b"{}")
+                with hub.pc.lock:  # in order: add() needs rising times
+                    hub.history.add("pc", hub.pc.post(body, time.time()))
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+                return self.reply(400, {"error": "body: {\"samples\": [[time, {key: value}], ...], \"state\": \"asleep\" or \"off\" (optional)}"})
+            self.reply(200, {"last": hub.pc.last})
+
         def do_PUT(self):
             if self.path.startswith("/api/v1/spotify/"):
                 return self.spotify("PUT")
@@ -1114,9 +1136,9 @@ def handler(hub, token):
                 return self.spotify("DELETE")
             self.authed() and self.reply(404, {"error": "not found"})
 
-        def authed(self):
+        def authed(self, want=None):
             got = self.headers.get("Authorization", "")
-            if hmac.compare_digest(got.encode(), f"Bearer {token}".encode()):
+            if hmac.compare_digest(got.encode(), f"Bearer {want or token}".encode()):
                 return True
             self.reply(401, {"error": "token"})
             return False
@@ -1185,6 +1207,10 @@ def handler(hub, token):
         def do_POST(self):
             if self.path.startswith("/api/v1/spotify/"):
                 return self.spotify("POST")
+            if self.path == "/api/v1/pc":  # tools/pc_agent.py: agent_token only, once set (it opens nothing else)
+                if self.authed(agent_token or token):
+                    self.pc_push()
+                return
             if not self.authed():
                 return
             if self.path == "/api/v1/claude":  # from tools/claude_statusline.py: Claude Code's rate_limits
@@ -1193,16 +1219,6 @@ def handler(hub, token):
                 except (ValueError, AttributeError):
                     return self.reply(400, {"error": "body: Claude Code's rate_limits object"})
                 return self.reply(200, hub.claude.json(time.time()))
-            if self.path == "/api/v1/pc":  # from tools/pc_agent.py: the PC's readings, late ones after a drop included
-                if not isinstance(hub.pc, PCPush):
-                    return self.reply(404, {"error": "set push = true under [pc] in hub.toml"})
-                try:
-                    body = json.loads(self.body() or b"{}")
-                    with hub.pc.lock:  # in order: add() needs rising times
-                        hub.history.add("pc", hub.pc.post(body, time.time()))
-                except (ValueError, TypeError, KeyError, IndexError, AttributeError):
-                    return self.reply(400, {"error": "body: {\"samples\": [[time, {key: value}], ...]}"})
-                return self.reply(200, {"last": hub.pc.last})
             if self.path != "/api/v1/network/pihole/blocking":
                 return self.reply(404, {"error": "not found"})
             try:
@@ -1329,6 +1345,16 @@ def selftest():
     except AttributeError:
         assert p.last == 9128                           # a bad body acknowledges nothing
     assert p.post({"samples": [[99999, {"cpu": 5}]]}, 9200)[0][0] == 9200   # a clock ahead: capped at the hub's
+    p2 = PCPush()  # going away: the last readings count, then the state shows until a fresh reading
+    p2.post({"samples": [[100, {"cpu": 7}]], "state": "asleep"}, 100.5)
+    assert p2.away == "asleep" and p2.error == "PC asleep" and not p2.up(10) and p2.v["cpu"] == 7 and p2.last == 100
+    p2.post({"samples": [[200, {"cpu": 8}]]}, 200.2)
+    assert p2.away == "" and p2.up(10)
+    try:
+        p2.post({"samples": [], "state": "gone"}, 201)
+        assert False
+    except ValueError:
+        assert p2.away == ""
     c = Claude()  # plan usage: a window past its reset time reads 0, a window not posted stays unknown
     c.post({"five_hour": {"used_percentage": 42.25, "resets_at": 1000}, "seven_day": {"used_percentage": 18}})
     j = c.json(999)
@@ -1367,11 +1393,14 @@ def main():
     token = cfg.get("panel_token", "")
     if len(token) < 16:
         sys.exit(f"{cfg_path}: panel_token must be at least 16 characters (it is the panels' HUB_TOKEN).")
+    agent_token = cfg.get("agent_token", "")
+    if agent_token and (len(agent_token) < 16 or agent_token == token):
+        sys.exit(f"{cfg_path}: agent_token must be at least 16 characters and not the panel_token.")
     hub = Hub(cfg, Store(str(cfg_path.with_name("hub.db"))), cfg_path.with_name("prints.csv"))
     hub.start()
     port = int(cfg.get("port", 8787))
     log(f"serverpanel-hub {VERSION} on port {port}: " + ", ".join(s.name for s in hub.sources()))
-    ThreadingHTTPServer(("", port), handler(hub, token)).serve_forever()
+    ThreadingHTTPServer(("", port), handler(hub, token, agent_token)).serve_forever()
 
 
 if __name__ == "__main__":

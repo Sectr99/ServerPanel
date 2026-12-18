@@ -615,6 +615,7 @@ static const char* fmtClock(char* buf, size_t n, const tm* t) {
 // Status bar text for an offline source, with how long ago it last answered: pc, nas, unraid, docker, printer. Set by
 // uiDraw.
 static char offTxt[5][48];
+static uint32_t offCol[5];  // its status light: red, or muted for a PC that's asleep or shut down
 
 // The status line, 44 px, in letter-spaced mono: an orange dot (or a back chevron) and TITLE / SUB at the left; at
 // the right the live state (subDot: a status light before it), the Wi-Fi bars, the clock and, with `withGear`, the
@@ -622,7 +623,7 @@ static char offTxt[5][48];
 // back: the left 260 px is a back button.
 static void statusBar(const tm* t, bool wifi, const char* icon, uint32_t accent, const char* title, const char* sub,
                       uint32_t subDot = 0, bool online = true, const char* offline = "OFFLINE", bool back = false,
-                      bool withGear = false, const char* gearIcon = ICON_TUNE) {
+                      bool withGear = false, const char* gearIcon = ICON_TUNE, uint32_t offColor = C_RED) {
   (void)icon; (void)accent;
   const int cy = SB_H / 2;
   int rx = W - 16;
@@ -643,7 +644,7 @@ static void statusBar(const tm* t, bool wifi, const char* icon, uint32_t accent,
   }
   rx -= 32;
   const char* st = !wifi ? "Connecting" : !online ? offline : subDot ? sub : nullptr;
-  const uint32_t sc = !wifi ? C_AMBER : !online ? C_RED : subDot;
+  const uint32_t sc = !wifi ? C_AMBER : !online ? offColor : subDot;
   if (st && *st) {
     char buf[96];
     upcase(buf, sizeof buf, st);
@@ -1747,7 +1748,7 @@ static bool drawDetail(const Status& s, const tm* clock) {
     snprintf(sub, sizeof sub, "%s", e.host);
     bool online = e.src == PC ? s.pc : e.src == NAS ? s.nas : s.printer;
     background(e.col, 0.10f, "stats");
-    statusBar(clock, s.wifi, "", e.col, e.title, sub, 0, online, offTxt[e.src], true);
+    statusBar(clock, s.wifi, "", e.col, e.title, sub, 0, online, offTxt[e.src], true, false, ICON_TUNE, offCol[e.src]);
     detailSeries({e.h, e.col, e.lo, e.hi, e.title, e.unit}, M, TOP, BODY_W, BOTTOM - TOP, true);
     return true;
   }
@@ -3541,6 +3542,11 @@ void uiDraw(const Data& d, const Status& s, const tm* clock, bool night, const S
     char age[24];
     fmtAge(age, sizeof age, sys.ageS[i]);
     snprintf(offTxt[i], sizeof offTxt[i], sys.ageS[i] == UINT32_MAX ? "OFFLINE  /  never connected" : "OFFLINE  /  last seen %s", age);
+    offCol[i] = C_RED;
+    if (i == 0 && *d.pcAway) {  // the PC said it was going: not a fault
+      snprintf(offTxt[0], sizeof offTxt[0], "%s  /  %s", strcmp(d.pcAway, "off") ? "Asleep" : "Shut down", age);
+      offCol[0] = C_MUTED;
+    }
   }
 
   jfPlaying = d.jf.nStreams > 0;
@@ -3579,7 +3585,8 @@ void uiDraw(const Data& d, const Status& s, const tm* clock, bool night, const S
   char sub[64];
   switch (page) {
     case PAGE_PC:
-      statusBar(clock, s.wifi, ICON_DESKTOP_WINDOWS_FILL, C_CYAN, PC_NAME, PC_SUB, 0, s.pc, offTxt[0], false, true);
+      statusBar(clock, s.wifi, ICON_DESKTOP_WINDOWS_FILL, C_CYAN, PC_NAME, PC_SUB, 0, s.pc, offTxt[0], false, true, ICON_TUNE,
+                offCol[0]);
       drawPcPage(d, s.pc);
       break;
     case PAGE_NAS:

@@ -168,6 +168,11 @@ at its own times (the minutes already saved are worked out again). Samples at or
 times are capped at the hub's clock, and samples over an hour old are acknowledged but dropped. `pc.up` goes false 10 s
 after the newest sample.
 
+Hub 0.10.0: with `agent_token` set in `hub.toml`, this endpoint takes only that token, and the agent's token opens nothing
+else (without it, the panel token). The body may also carry `"state": "asleep"` or `"off"`, sent by the agent as Windows
+suspends or shuts down (its last samples in the same body): `pc` then reads `{"up": false, "error": "PC asleep",
+"away": "asleep", ...}` until a fresh reading, and the panels show the PC as asleep instead of offline.
+
 ### `GET /api/v1/stats`
 
 Step 2 (hub 0.2.0): every Server Stats reading in one reply, polled by each panel every 2 s. The hub polls
@@ -268,7 +273,8 @@ Reviewed 2026-12-12 (hub 0.1.2).
 
 - **The token** goes over plain HTTP on the LAN, like the Jellyfin key does. It grants reading the dashboard data and
   the panels' own control (Pi-hole pause), never the router or Pi-hole credentials. Compared in constant time; every
-  endpoint but `/api/v1/health` needs it. Browsers can't use it from another site: the `Authorization` header needs a
+  endpoint but `/api/v1/health` needs it. Since 0.10.0 the PC agent can have its own, `agent_token`, good only for
+  `POST /api/v1/pc`. Browsers can't use it from another site: the `Authorization` header needs a
   CORS preflight the hub never allows.
 - **Credentials:** `hub.toml` in appdata, outside the repo and the image (`.dockerignore` lets only `hub.py` and the
   example in). Created owner-only (600); the hub warns at start if others can read it. Never logged or served.
