@@ -11,6 +11,10 @@ Where things stand, to resume from. Update this file at the end of a session. De
 
 Panel C was faulty and returned. IPs and MACs: comments in `ota.ini` (git-ignored). Flash any panel by IP: `pio run -e p4-ota -t upload --upload-port <ip>`. Location (radar ZIP) and settings are per panel.
 
+## New: PC agent for Linux (2026-12-22)
+- `tools/pc_agent_linux.py` + `tools/serverpanel-agent.service` (systemd user unit; docs/SETUP.md): the same seven readings and protocol as the Windows agent, no hub change. /proc, /sys, coretemp, NVML; no root. `gpu` is NVML's overall utilization, not Windows' 3D-engine load, so the two can differ. Suspend/shutdown come from logind's signals (`gdbus monitor`) under a delay inhibitor.
+- Tested on the Ubuntu PC against a local hub: readings match nvidia-smi and free, backfill after an outage, asleep/resume with a simulated signal. Installed as a user service 2026-12-22 (starts at login, no linger). Pushing to the real hub (0.11.0) since 23:13 that evening, after a 17 min outage of the Unraid host, whose readings it kept and sent. Not yet: a real suspend or shutdown.
+
 ## New: PC network rates (hub 0.11.0) (2026-12-18)
 - `tools/pc_agent.py` sends `rx_bps`/`tx_bps` (bit/s, summed over Windows' physical adapters via the `Network Interface` counters; matched Windows' own reading during a 35 Mb/s download). The hub keeps them in the PC block and its history; the Desktop page has a Network card beside CPU and GPU, like the NAS page's. Only with the push agent (LHM poll mode leaves them empty).
 

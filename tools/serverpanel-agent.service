@@ -1,0 +1,11 @@
+# systemd user unit for tools/pc_agent_linux.py (docs/SETUP.md). Change the path if the repo is elsewhere (%h = home).
+[Unit]
+Description=ServerPanel PC agent (readings to the hub)
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/Development/ServerPanel/tools/pc_agent_linux.py
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

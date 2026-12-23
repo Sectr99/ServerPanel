@@ -61,11 +61,12 @@ C++ on the Arduino framework (on ESP-IDF), built with PlatformIO. Drawing uses [
 | `tools/preview.cpp` | Renders every screen to PNG on a PC with SDL2, the quick way to check a UI change without flashing |
 | `tools/panels.py` | Finds the panels over mDNS and flashes them over Wi-Fi |
 | `tools/pc_agent.py` | Pushes the PC's CPU/GPU load and temperatures and RAM use to the hub (Windows, standard library) |
+| `tools/pc_agent_linux.py` | The same for a Linux PC, run by `tools/serverpanel-agent.service` |
 
 Each network client runs in its own FreeRTOS task, and the display redraws once a second from a copy of the shared data. The screen is double-buffered, so frames swap without tearing.
 
 Data sources:
-- PC: `tools/pc_agent.py`, which pushes to the hub (or [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)'s web server)
+- PC: `tools/pc_agent.py` (Windows) or `tools/pc_agent_linux.py`, which pushes to the hub (or [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)'s web server)
 - NAS: [Glances](https://github.com/nicolargo/glances) for CPU, GPU, network and containers; the Unraid API for the array and disks
 - Printer: Bambu's LAN MQTT (TLS) and camera stream, through the hub
 - Weather: NOAA MRMS radar, api.weather.gov, Esri map tiles

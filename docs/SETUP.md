@@ -23,6 +23,18 @@ Besides the server stats, the panel can be a weather radar, a Spotify controller
    ```
 5. Set `push = true` under `[pc]` in the hub's `hub.toml` (hub 0.9.0 or later) and restart the hub. The sensor IDs aren't used then.
 
+### On Linux instead
+`tools/pc_agent_linux.py` sends the same readings from an Ubuntu desktop (Intel CPU, NVIDIA GPU with its driver; standard library Python 3.11+, no root). It logs to the journal.
+1. Check the readings: `python3 tools/pc_agent_linux.py --once`.
+2. Copy `tools/pc_agent.example.toml` to `tools/pc_agent.toml`, `chmod 600` it, and fill in the hub's address and token (as in step 2 above; a PC that ran the Windows agent can keep using the same token). The hub needs `push = true` as in step 5. Run only one agent at a time: the hub has one PC.
+3. From the repo folder, install it as a user service (change the path in the unit if the repo isn't in `~/Development/ServerPanel`):
+   ```bash
+   mkdir -p ~/.config/systemd/user && cp tools/serverpanel-agent.service ~/.config/systemd/user/
+   systemctl --user daemon-reload && systemctl --user enable --now serverpanel-agent
+   journalctl --user -u serverpanel-agent -f
+   ```
+   It starts when you log in. To start it at boot and keep it running after you log out: `loginctl enable-linger`.
+
 ### Or: LibreHardwareMonitor's web server (the hub polls the PC)
 1. Install LibreHardwareMonitor and run it as admin.
 2. Options → **Run on Windows startup**, **Start minimized**, **Minimize to tray**.
